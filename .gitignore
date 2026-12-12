@@ -1,0 +1,30 @@
+# Build output
+build/
+cmake-build-*/
+*.o
+*.a
+*.elf
+*.uf2
+*.bin
+*.hex
+*.map
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors and macOS
+.vscode/
+.idea/
+.DS_Store
+
+# Large media and models
+*.mp4
+*.mov
+*.onnx
