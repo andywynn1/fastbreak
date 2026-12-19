@@ -1,8 +1,8 @@
 # Fastbreak host (computer vision)
 
-C++ app that runs on the laptop. It reads the camera, finds the players and sends the target angle to the Pico 2.
+C++ app that runs on the laptop. It reads the camera, finds the players and sends the target angle to the Pico 2. See `docs/architecture.md` for how the code is split up.
 
-Right now it opens a video file or camera, shows the frames and prints the FPS.
+Right now it opens a video file or camera, shows the frames and prints the FPS. Detection and tracking are stubs.
 
 ## Setup (Mac)
 
@@ -17,6 +17,7 @@ From the `host/` folder:
 ```bash
 cmake -S . -B build
 cmake --build build -j
+ctest --test-dir build        # message parser tests
 ```
 
 In VS Code, open the `host/` folder and use the CMake Tools extension to configure and build.
@@ -27,6 +28,7 @@ In VS Code, open the `host/` folder and use the CMake Tools extension to configu
 ./build/fastbreak --source 0                  # Mac webcam
 ./build/fastbreak --source data/game1.mp4     # video file
 ./build/fastbreak --source data/game1.mp4 --headless   # no window, FPS only
+./build/fastbreak --source 0 --port /dev/cu.usbmodem1101   # send angles to the Pico
 ```
 
 Press `q` or `Esc` to quit.
@@ -36,7 +38,11 @@ Options:
 | Option | Meaning |
 | --- | --- |
 | `--source` | Camera index or video file path. Default `0`. |
-| `--port` | Pico serial port. Not used yet. |
+| `--port` | Pico serial port. Leave it out to run without the Pico. |
+| `--model` | ONNX model path. Default `models/yolo26n.onnx`. |
+| `--backend` | `dnn` (OpenCV DNN, default) or `ort` (ONNX Runtime + CoreML, if installed). |
+| `--mode` | `rel` (relative angles, default) or `abs` (absolute targets). |
+| `--fov` | Camera horizontal field of view in degrees. Default `78`. |
 | `--headless` | Run without a window. |
 
-Test videos go in `host/data/`. Git ignores video files.
+Test videos go in `host/data/` and models go in `host/models/`. Git ignores video and ONNX files.

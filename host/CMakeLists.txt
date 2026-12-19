@@ -9,8 +9,43 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio dnn)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio dnn video)
+find_package(Threads REQUIRED)
+
+set(SHARED_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
+
+# Everything except main(), so tests can link it later.
+add_library(fastbreak_core STATIC
+  src/core/clock.cpp
+  src/capture/capture.cpp
+  src/detect/detector.cpp
+  src/detect/dnn_detector.cpp
+  src/filter/filters.cpp
+  src/track/box_kalman.cpp
+  src/track/tracker.cpp
+  src/aim/aim.cpp
+  src/link/serial_port.cpp
+  src/link/pose_history.cpp
+  src/link/link_thread.cpp
+  src/debug/view.cpp
+)
+target_include_directories(fastbreak_core PUBLIC src ${SHARED_DIR})
+target_link_libraries(fastbreak_core PUBLIC ${OpenCV_LIBS} Threads::Threads)
+target_compile_options(fastbreak_core PRIVATE -Wall -Wextra)
+
+# ONNX Runtime + CoreML backend, only if installed (brew install onnxruntime).
+find_package(onnxruntime CONFIG QUIET)
+if(onnxruntime_FOUND)
+  target_sources(fastbreak_core PRIVATE src/detect/ort_detector.cpp)
+  target_compile_definitions(fastbreak_core PUBLIC FASTBREAK_HAVE_ORT)
+  target_link_libraries(fastbreak_core PUBLIC onnxruntime::onnxruntime)
+endif()
 
 add_executable(fastbreak src/main.cpp)
-target_link_libraries(fastbreak PRIVATE ${OpenCV_LIBS})
+target_link_libraries(fastbreak PRIVATE fastbreak_core)
 target_compile_options(fastbreak PRIVATE -Wall -Wextra)
+
+enable_testing()
+add_executable(test_protocol tests/test_protocol.cpp)
+target_include_directories(test_protocol PRIVATE ${SHARED_DIR})
+add_test(NAME protocol COMMAND test_protocol)
