@@ -17,7 +17,7 @@ From the `host/` folder:
 ```bash
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build        # message parser tests
+ctest --test-dir build --output-on-failure   # message parser and firmware state machine tests
 ```
 
 In VS Code, open the `host/` folder and use the CMake Tools extension to configure and build.

@@ -54,3 +54,13 @@ enable_testing()
 add_executable(test_protocol tests/test_protocol.cpp)
 target_include_directories(test_protocol PRIVATE ${SHARED_DIR})
 add_test(NAME protocol COMMAND test_protocol)
+
+# Firmware state machine, built for the laptop. It uses no Pico SDK headers.
+set(FIRMWARE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/src)
+add_executable(test_state_machine
+  tests/test_state_machine.cpp
+  ${FIRMWARE_SRC}/app/state_machine.cpp
+)
+target_include_directories(test_state_machine PRIVATE ${FIRMWARE_SRC})
+target_compile_options(test_state_machine PRIVATE -Wall -Wextra)
+add_test(NAME state_machine COMMAND test_state_machine)

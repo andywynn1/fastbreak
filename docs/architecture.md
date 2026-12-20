@@ -362,10 +362,10 @@ enum class State { Waiting, Tracking, Lost, Return, LinkLost };
 
 class StateMachine {
 public:
-    void onAngle(float offsetDeg, uint32_t nowMs);
-    void onTarget(float yawDeg, uint32_t nowMs);
+    void onAngle(float offsetDeg, float currentDeg, uint32_t nowMs);  // relative mode
+    void onTarget(float yawDeg, uint32_t nowMs);                      // absolute mode
     void onNone(uint32_t nowMs);
-    void tick(uint32_t nowMs);        // timers: Lost -> Return, link timeout
+    void tick(float currentDeg, float dt, uint32_t nowMs);  // timers and the drift to center
     State state() const;
     float goalDeg() const;            // where the camera should head now
     bool changed();                   // true once after each state change
@@ -383,7 +383,9 @@ public:
 | Any | no message for 0.5 s | Link lost |
 | Link lost | any message | Waiting |
 
-Waiting holds center. Lost holds the last angle. Return drifts to center at a slow speed. Link lost holds still. Every change sends a `status` line.
+Waiting holds center. After a link loss it eases back to center at the Return speed instead of jumping. Lost holds the last angle. Return drifts to center at a slow speed. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
+
+The state machine uses no Pico SDK headers. `host/tests/test_state_machine.cpp` builds it on the laptop and checks every row of the table.
 
 ### Cores and data flow
 
