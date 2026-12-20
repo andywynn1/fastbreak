@@ -25,19 +25,28 @@ void usbLinkCore1Main() {
 
     char line[proto::kMaxLine + 2];
     int len = 0;
+    bool discarding = false;  // true while skipping the rest of a too-long line
     for (;;) {
         // Read whatever bytes are waiting and split them into lines.
         int c;
         while ((c = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
-            if (c == '\n') {
-                line[len] = '\0';
-                const proto::Message m = proto::parse(line);
-                if (m.type != proto::Type::Invalid) queue_try_add(&commandQueue, &m);
+            if (c == '\n' || c == '\r') {
+                // Terminals like screen send '\r' on Enter, programs send '\n'.
+                // Taking either one, and skipping empty lines, handles both and "\r\n".
+                if (len > 0 && !discarding) {
+                    line[len] = '\0';
+                    const proto::Message m = proto::parse(line);
+                    if (m.type != proto::Type::Invalid) queue_try_add(&commandQueue, &m);
+                }
                 len = 0;  // malformed lines are dropped
+                discarding = false;
+            } else if (discarding) {
+                // Still inside a too-long line. Its tail must not count as a message.
             } else if (len < proto::kMaxLine) {
                 line[len++] = static_cast<char>(c);
             } else {
-                len = 0;  // too long, drop it
+                len = 0;  // too long, drop the whole line
+                discarding = true;
             }
         }
 

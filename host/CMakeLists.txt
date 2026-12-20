@@ -45,6 +45,11 @@ add_executable(fastbreak src/main.cpp)
 target_link_libraries(fastbreak PRIVATE fastbreak_core)
 target_compile_options(fastbreak PRIVATE -Wall -Wextra)
 
+# Hand test for the Pico link. Needs no OpenCV.
+add_executable(serial_cli tools/serial_cli.cpp src/link/serial_port.cpp)
+target_include_directories(serial_cli PRIVATE src ${SHARED_DIR})
+target_compile_options(serial_cli PRIVATE -Wall -Wextra)
+
 enable_testing()
 add_executable(test_protocol tests/test_protocol.cpp)
 target_include_directories(test_protocol PRIVATE ${SHARED_DIR})

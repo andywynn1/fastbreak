@@ -1,5 +1,13 @@
 // Fastbreak messages between the laptop and the Pico 2.
 // One ASCII line per message, ending in '\n'. See docs/architecture.md.
+//
+// Rules parse() enforces:
+// - At most kMaxLine characters before the '\n'. A trailing "\r\n" is fine.
+// - Words split by one or more spaces. Leading and trailing spaces are fine.
+// - Lowercase command names only. "ANGLE 5" is Invalid.
+// - Numbers are plain decimals like -12.5 or 7. No exponents, hex, nan or inf,
+//   and their size must be under kMaxAbsValue.
+// - Status and fault names are 1 to 11 characters of a-z, 0-9 and '_'.
 // Header-only, no OpenCV or Pico SDK, so both sides can use it and it can be
 // tested on the laptop.
 #pragma once
@@ -11,7 +19,8 @@
 
 namespace proto {
 
-constexpr int kMaxLine = 32;
+constexpr int kMaxLine = 32;       // characters, not counting '\n'
+constexpr float kMaxAbsValue = 1000.f;  // angles past this are junk, not real data
 
 enum class Type { Angle, Target, None, Status, Fault, Pose, Invalid };
 
@@ -24,24 +33,57 @@ struct Message {
 
 namespace detail {
 
-// Parses one float that must fill the whole token. Returns false on junk.
-inline bool parseFloat(const char* s, float& out) {
-    if (s == nullptr || *s == '\0') return false;
-    char* end = nullptr;
-    out = std::strtof(s, &end);
-    return end != s && *end == '\0';
+// True if s is a plain decimal: optional sign, digits, optional '.' and more
+// digits, with at least one digit. Rejects "nan", "inf", "1e5", "0x10", "5.".
+inline bool isPlainDecimal(const char* s) {
+    if (*s == '+' || *s == '-') ++s;
+    int digits = 0;
+    while (*s >= '0' && *s <= '9') { ++s; ++digits; }
+    if (*s == '.') {
+        ++s;
+        int frac = 0;
+        while (*s >= '0' && *s <= '9') { ++s; ++frac; }
+        if (frac == 0) return false;
+        digits += frac;
+    }
+    return digits > 0 && *s == '\0';
 }
 
+// Parses one plain decimal that must fill the whole token. Returns false on
+// junk or on a value too big to be an angle.
+inline bool parseFloat(const char* s, float& out) {
+    if (s == nullptr || !isPlainDecimal(s)) return false;
+    const float v = std::strtof(s, nullptr);
+    if (!(v > -kMaxAbsValue && v < kMaxAbsValue)) return false;  // also catches NaN
+    out = v;
+    return true;
+}
+
+// Digits only, and must fit in 32 bits.
 inline bool parseU32(const char* s, uint32_t& out) {
-    if (s == nullptr || *s < '0' || *s > '9') return false;
-    char* end = nullptr;
-    unsigned long v = std::strtoul(s, &end, 10);
-    if (*end != '\0') return false;
+    if (s == nullptr || *s == '\0') return false;
+    uint64_t v = 0;
+    for (; *s != '\0'; ++s) {
+        if (*s < '0' || *s > '9') return false;
+        v = v * 10 + static_cast<uint64_t>(*s - '0');
+        if (v > 0xFFFFFFFFull) return false;
+    }
     out = static_cast<uint32_t>(v);
     return true;
 }
 
+// A status or fault name: lowercase letters, digits and '_' only.
+inline bool isWord(const char* s) {
+    if (*s == '\0') return false;
+    for (; *s != '\0'; ++s) {
+        const bool ok = (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 inline bool copyWord(const char* s, char* out, int size) {
+    if (s == nullptr || !isWord(s)) return false;
     int n = static_cast<int>(std::strlen(s));
     if (n == 0 || n >= size) return false;
     std::memcpy(out, s, n + 1);
@@ -101,6 +143,13 @@ inline Message parse(const char* line) {
 // Writes the message plus '\n' into out. Returns the length, or -1 if it
 // doesn't fit or the message is Invalid.
 inline int format(const Message& m, char* out, int size) {
+    if (out == nullptr || size <= 0) return -1;
+    const bool hasValue = m.type == Type::Angle || m.type == Type::Target || m.type == Type::Pose;
+    if (hasValue && !(m.value > -kMaxAbsValue && m.value < kMaxAbsValue)) return -1;
+    const bool hasText = m.type == Type::Status || m.type == Type::Fault;
+    if (hasText && (std::memchr(m.text, '\0', sizeof(m.text)) == nullptr || !detail::isWord(m.text))) {
+        return -1;
+    }
     int n = -1;
     switch (m.type) {
         case Type::Angle:  n = std::snprintf(out, size, "angle %.2f\n", m.value); break;
@@ -114,7 +163,7 @@ inline int format(const Message& m, char* out, int size) {
             break;
         case Type::Invalid: return -1;
     }
-    if (n < 0 || n >= size) return -1;
+    if (n < 0 || n >= size || n > kMaxLine + 1) return -1;
     return n;
 }
 
@@ -125,11 +174,17 @@ inline Message makeNone()            { Message m; m.type = Type::None; return m;
 inline Message makePose(float yawDeg, uint32_t tUs) {
     Message m; m.type = Type::Pose; m.value = yawDeg; m.tUs = tUs; return m;
 }
+// These two return an Invalid message if the name is empty, too long (over 11
+// characters) or has characters other than a-z, 0-9 and '_'.
 inline Message makeStatus(const char* state) {
-    Message m; m.type = Type::Status; detail::copyWord(state, m.text, sizeof(m.text)); return m;
+    Message m;
+    if (detail::copyWord(state, m.text, sizeof(m.text))) m.type = Type::Status;
+    return m;
 }
 inline Message makeFault(const char* what) {
-    Message m; m.type = Type::Fault; detail::copyWord(what, m.text, sizeof(m.text)); return m;
+    Message m;
+    if (detail::copyWord(what, m.text, sizeof(m.text))) m.type = Type::Fault;
+    return m;
 }
 
 }  // namespace proto

@@ -34,3 +34,16 @@ pico_enable_stdio_usb(fastbreak_fw 1)
 pico_enable_stdio_uart(fastbreak_fw 0)
 
 pico_add_extra_outputs(fastbreak_fw)  # makes fastbreak_fw.uf2
+
+# Bring-up test: blinks the LED and echoes each valid message back over USB.
+# Needs only a Pico 2 and a USB cable. See README.md.
+add_executable(link_test
+  src/tools/link_test.cpp
+  src/link/usb_link.cpp
+)
+target_include_directories(link_test PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
+target_compile_options(link_test PRIVATE -Wall -Wextra)
+target_link_libraries(link_test pico_stdlib pico_multicore pico_util)
+pico_enable_stdio_usb(link_test 1)
+pico_enable_stdio_uart(link_test 0)
+pico_add_extra_outputs(link_test)  # makes link_test.uf2
