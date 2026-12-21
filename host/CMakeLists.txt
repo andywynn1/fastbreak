@@ -64,3 +64,12 @@ add_executable(test_state_machine
 target_include_directories(test_state_machine PRIVATE ${FIRMWARE_SRC})
 target_compile_options(test_state_machine PRIVATE -Wall -Wextra)
 add_test(NAME state_machine COMMAND test_state_machine)
+
+# Firmware yaw Kalman filter against a simulated servo and gyro.
+add_executable(test_yaw_kalman
+  tests/test_yaw_kalman.cpp
+  ${FIRMWARE_SRC}/est/yaw_kalman.cpp
+)
+target_include_directories(test_yaw_kalman PRIVATE ${FIRMWARE_SRC})
+target_compile_options(test_yaw_kalman PRIVATE -Wall -Wextra)
+add_test(NAME yaw_kalman COMMAND test_yaw_kalman)

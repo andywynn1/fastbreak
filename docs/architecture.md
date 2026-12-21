@@ -324,6 +324,8 @@ public:
 
 The state is two numbers: yaw and gyro bias. The gyro drives the prediction. The MG995 has no position feedback, so the correction uses a model of the servo instead: the commanded angle passed through a simple lag that matches how fast the servo really moves. The servo model stops the yaw from drifting. The gyro shows what the servo actually does: its lag, overshoot and any bumps. When the mount sits still, the filter slowly learns the bias.
 
+The noise values live in `config.hpp` as per-second variances, so they hold if the loop rate changes. They are set so the gyro wins over a fraction of a second and the servo model wins over a few seconds. `host/tests/test_yaw_kalman.cpp` runs the filter on a simulated mount (slow servo with a top speed, biased noisy gyro) and checks that it learns the bias, does not drift at rest, and tracks a pan within 3 degrees where the servo model alone is off by 14.
+
 ### Servo
 
 ```cpp
