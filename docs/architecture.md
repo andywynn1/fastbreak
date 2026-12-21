@@ -285,7 +285,7 @@ constexpr int   kLostToReturnMs = 5000;
 constexpr int   kLinkTimeoutMs  = 500;
 constexpr float kMaxVelDps     = 120.f;   // stage 2 motion profile
 constexpr float kMaxAccDps2    = 600.f;
-constexpr float kDampGain      = 0.02f;   // stage 2 gyro damping
+constexpr float kDampGain      = 0.04f;   // stage 2 gyro damping
 constexpr int   kPoseHz        = 100;     // absolute mode only
 }
 ```
@@ -354,7 +354,9 @@ Stage 1 skips this and sends the target straight to the servo. In stage 2 the se
 
 `command = profile setpoint - kDampGain * (measured rate - planned rate)`
 
-If the camera turns faster than planned, the command backs off. That damps shake and overshoot. There is no PID, because the MG995 already runs its own position loop inside.
+If the camera turns faster than planned, the command backs off. That damps shake and overshoot. If the gyro fails, damping turns off and the profile keeps running. There is no PID, because the MG995 already runs its own position loop inside.
+
+`host/tests/test_motion_profile.cpp` checks the speed and acceleration caps, stopping on target and moving goals. It also runs a 40 degree move on four simulated servos and checks that the profile and damping each cut the overshoot. The simulated servo numbers are guesses until the real mount is measured.
 
 ### State machine
 

@@ -31,7 +31,7 @@ constexpr float kReturnDps = 20.f;    // drift speed back to center
 constexpr bool kUseMotionProfile = false;  // stage 1 = false
 constexpr float kMaxVelDps = 120.f;
 constexpr float kMaxAccDps2 = 600.f;
-constexpr float kDampGain = 0.02f;
+constexpr float kDampGain = 0.04f;    // seconds. Picked in simulation (host/tests), retune on the mount
 
 // Yaw estimator. Noise values are variances per second, so they don't
 // change if kLoopHz changes. Tuned in simulation (host/tests), retune on the mount.

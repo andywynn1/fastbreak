@@ -1,4 +1,5 @@
 // Stage 2: moves a setpoint toward the target with capped speed and acceleration.
+// Tunables are in config.hpp. Tested on the laptop in host/tests/test_motion_profile.cpp.
 #pragma once
 
 namespace fb {
@@ -6,7 +7,7 @@ namespace fb {
 class MotionProfile {
 public:
     void reset(float deg);         // jump to deg, speed 0
-    void setTarget(float deg) { target_ = deg; }
+    void setTarget(float deg);     // can change mid-move. Skips NaN
     float step(float dt);          // next setpoint
     float position() const { return pos_; }
     float velocity() const { return vel_; }  // planned speed right now
@@ -18,6 +19,7 @@ private:
 };
 
 // command = setpoint - kDampGain * (measured rate - planned rate)
+// With no working gyro, pass the planned rate as measured: that turns damping off.
 float dampedCommand(float setpointDeg, float plannedDps, float measuredDps);
 
 }  // namespace fb

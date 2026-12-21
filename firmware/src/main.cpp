@@ -69,7 +69,9 @@ int main() {
         if (cfg::kUseMotionProfile) {
             profile.setTarget(sm.goalDeg());
             const float setpoint = profile.step(dt);
-            servo.setAngle(dampedCommand(setpoint, profile.velocity(), yaw.rate()));
+            // A dead gyro leaves yaw.rate() stuck at its last value, so stop damping.
+            const float measured = imuOk ? yaw.rate() : profile.velocity();
+            servo.setAngle(dampedCommand(setpoint, profile.velocity(), measured));
         } else {
             servo.setAngle(sm.goalDeg());  // stage 1: straight to the goal
         }

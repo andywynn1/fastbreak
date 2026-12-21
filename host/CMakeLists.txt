@@ -73,3 +73,12 @@ add_executable(test_yaw_kalman
 target_include_directories(test_yaw_kalman PRIVATE ${FIRMWARE_SRC})
 target_compile_options(test_yaw_kalman PRIVATE -Wall -Wextra)
 add_test(NAME yaw_kalman COMMAND test_yaw_kalman)
+
+# Firmware motion profile and gyro damping against a simulated servo.
+add_executable(test_motion_profile
+  tests/test_motion_profile.cpp
+  ${FIRMWARE_SRC}/ctrl/motion_profile.cpp
+)
+target_include_directories(test_motion_profile PRIVATE ${FIRMWARE_SRC})
+target_compile_options(test_motion_profile PRIVATE -Wall -Wextra)
+add_test(NAME motion_profile COMMAND test_motion_profile)

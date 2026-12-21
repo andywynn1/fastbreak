@@ -2,31 +2,42 @@
 
 #include "config.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace fb {
 
+void MotionProfile::setTarget(float deg) {
+    if (std::isfinite(deg)) target_ = deg;
+}
+
 void MotionProfile::reset(float deg) {
+    if (!std::isfinite(deg)) return;
     target_ = pos_ = deg;
     vel_ = 0.f;
 }
 
 float MotionProfile::step(float dt) {
+    if (!(dt > 0.f)) return pos_;
     // Trapezoid: speed up, cruise, then slow down in time to stop on target.
+    // The fastest speed that can still stop in the distance left is
+    // sqrt(2 * acc * dist). The half terms correct for moving in ticks of dt:
+    // without them the setpoint brakes a tick late and runs past the target.
     const float err = target_ - pos_;
-    const float stopDist = vel_ * vel_ / (2.f * cfg::kMaxAccDps2);
-    float desired = 0.f;
-    if (std::fabs(err) > stopDist) desired = (err > 0.f ? 1.f : -1.f) * cfg::kMaxVelDps;
-
+    const float dist = std::fabs(err);
     const float maxDv = cfg::kMaxAccDps2 * dt;
-    float dv = desired - vel_;
-    if (dv > maxDv) dv = maxDv;
-    if (dv < -maxDv) dv = -maxDv;
-    vel_ += dv;
+    const float half = 0.5f * maxDv;
+    float speed = std::sqrt(half * half + 2.f * cfg::kMaxAccDps2 * dist) - half;
+    speed = std::min({speed, cfg::kMaxVelDps, dist / dt});  // dist / dt lands on target
+    const float desired = std::copysign(speed, err);
+
+    const float before = vel_;
+    vel_ += std::clamp(desired - vel_, -maxDv, maxDv);
     pos_ += vel_ * dt;
 
-    // Snap when close and slow, so it doesn't hunt around the target.
-    if (std::fabs(target_ - pos_) < 0.05f && std::fabs(vel_) < maxDv) {
+    // Snap when close and slow, so it doesn't hunt around the target. Checking
+    // the speed before this tick keeps the stop itself inside the accel cap.
+    if (std::fabs(target_ - pos_) < 0.05f && std::fabs(before) <= maxDv) {
         pos_ = target_;
         vel_ = 0.f;
     }
@@ -34,6 +45,7 @@ float MotionProfile::step(float dt) {
 }
 
 float dampedCommand(float setpointDeg, float plannedDps, float measuredDps) {
+    if (!std::isfinite(measuredDps)) return setpointDeg;
     return setpointDeg - cfg::kDampGain * (measuredDps - plannedDps);
 }
 
