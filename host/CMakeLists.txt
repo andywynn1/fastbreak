@@ -32,6 +32,7 @@ add_library(fastbreak_core STATIC
   src/link/pose_history.cpp
   src/link/link_thread.cpp
   src/debug/view.cpp
+  src/ui/controls.cpp
 )
 target_include_directories(fastbreak_core PUBLIC src ${SHARED_DIR})
 target_link_libraries(fastbreak_core PUBLIC ${OpenCV_LIBS} Threads::Threads)
@@ -76,7 +77,7 @@ add_executable(test_state_machine
   ${FIRMWARE_SRC}/app/state_machine.cpp
   ${FIRMWARE_SRC}/ctrl/motion_profile.cpp
 )
-target_include_directories(test_state_machine PRIVATE ${FIRMWARE_SRC})
+target_include_directories(test_state_machine PRIVATE ${FIRMWARE_SRC} ${SHARED_DIR})
 target_compile_options(test_state_machine PRIVATE -Wall -Wextra)
 add_test(NAME state_machine COMMAND test_state_machine)
 
@@ -121,3 +122,24 @@ add_executable(test_threads tests/test_threads.cpp)
 target_link_libraries(test_threads PRIVATE fastbreak_core)
 target_compile_options(test_threads PRIVATE -Wall -Wextra)
 add_test(NAME threads COMMAND test_threads)
+
+# A pretend Pico: the firmware's state machine behind a pretend serial port.
+add_library(sim_pico_core STATIC
+  tools/sim_pico.cpp
+  ${FIRMWARE_SRC}/app/state_machine.cpp
+  ${FIRMWARE_SRC}/ctrl/motion_profile.cpp
+)
+target_include_directories(sim_pico_core PRIVATE ${SHARED_DIR} ${FIRMWARE_SRC})
+target_include_directories(sim_pico_core INTERFACE tools)
+target_compile_options(sim_pico_core PRIVATE -Wall -Wextra)
+
+# Runs next to the app in place of the real one. See README.md.
+add_executable(sim_pico tools/sim_pico_main.cpp)
+target_link_libraries(sim_pico PRIVATE sim_pico_core)
+target_compile_options(sim_pico PRIVATE -Wall -Wextra)
+
+# The start and stop bar against the pretend Pico.
+add_executable(test_controls tests/test_controls.cpp)
+target_link_libraries(test_controls PRIVATE fastbreak_core sim_pico_core)
+target_compile_options(test_controls PRIVATE -Wall -Wextra)
+add_test(NAME controls COMMAND test_controls)

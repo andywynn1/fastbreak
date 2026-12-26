@@ -47,6 +47,29 @@ In VS Code, open the `host/` folder and use the CMake Tools extension to configu
 
 Press `q` or `Esc` to quit.
 
+The mount holds still until you press start. The bar under the picture has these buttons, each with a key:
+
+| Button | Key | What it does |
+| --- | --- | --- |
+| Start, Stop | space | Follow the game, or hold still |
+| Turn | `a`, `d` | Turn the camera 5 degrees left or right |
+| Set left end, Set right end | `[`, `]` | Turn the camera to one end of the court, then press this. The camera stays between the two ends |
+| Clear ends | `r` | Forget both ends |
+
+All but start only work while stopped. Set the ends again when the tripod moves. With `--headless` the mount follows right away.
+
+To try it without the Pico, run the pretend one in one terminal and the app in another:
+
+```bash
+./build/sim_pico
+```
+
+```bash
+./build/fastbreak --source data/game3.mp4 --port /tmp/fastbreak_pico
+```
+
+It prints where the mount would point. The video does not turn with it, so it only shows that the buttons and messages work.
+
 Once a second it prints the FPS and how many ms each stage takes. When it quits it prints a summary for the whole run. "Camera to angle" is how old a frame is when its angle is ready. The debug window costs about 16 ms a frame, so use `--headless` when the mount is running for real.
 
 Green boxes are players with their ID. Red boxes are refs (ignored) and people who have stood still for 10 s or are right at the camera with their feet out of the picture (both count very little). An arrow shows where a moving player will be in half a second. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain middle of the group, to compare.

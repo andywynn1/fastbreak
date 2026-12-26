@@ -6,7 +6,7 @@
 namespace cfg {
 
 constexpr int kLoopHz = 200;
-constexpr float kLimitDeg = 80.f;  // each side of center
+constexpr float kLimitDeg = 80.f;  // each side of center. The user can set tighter ends
 
 // Pins (suggested)
 constexpr int kServoPin = 15;
@@ -34,6 +34,11 @@ constexpr float kSearchDps = 20.f;      // faster blurs people away, see docs/ar
 constexpr float kSearchAccDps2 = 40.f;  // eases in and out of each turn
 constexpr float kCatchUpDps = 40.f;     // from the search to the players it found
 constexpr float kCatchUpAccDps2 = 80.f;
+
+// Turning by hand from the laptop while stopped
+constexpr float kTurnDps = 40.f;
+constexpr float kTurnAccDps2 = 120.f;
+constexpr int kAtHz = 10;             // how often the Pico says where it points
 
 // Stage 2 motion
 constexpr bool kUseMotionProfile = false;  // stage 1 = false

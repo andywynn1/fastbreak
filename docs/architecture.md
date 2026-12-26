@@ -26,7 +26,7 @@ The laptop decides where the camera should point. The Pico decides how to get th
 | Host threads | Capture, infer and track, serial |
 | Firmware | Pico 2, bare-metal C++ on the Pico SDK, USB CDC. Core 0 runs control, core 1 runs USB |
 | Hardware | LSM6DSOX IMU over I2C, MG995 servo, limit of 80 degrees each side |
-| States | Waiting, Tracking, Lost, Search, Link lost |
+| States | Stopped, Waiting, Tracking, Lost, Search, Link lost |
 | Estimator | Our own 1D yaw Kalman filter: servo command plus gyro z, with gyro bias as a state |
 | Control | Stage 1 moves straight to the target. Stage 2 adds a motion profile and gyro damping. No PID |
 | Messages | Relative `angle x` / `none` first. Both sides are built so an absolute mode can be turned on later |
@@ -46,6 +46,7 @@ The laptop decides where the camera should point. The Pico decides how to get th
 | Aim | `src/aim/` | Turns tracked players into a target x and an angle |
 | Link | `src/link/` | Serial port, message parsing, and the pose history for absolute mode |
 | Debug view | `src/debug/` | Draws boxes, IDs, target and FPS |
+| Start and stop bar | `src/ui/` | Buttons and keys under the picture: start, stop, turn the camera, set the two ends of the court |
 | App | `src/main.cpp`, `src/config.hpp` | Reads options, starts threads, owns the config |
 
 ### Core types
@@ -309,6 +310,18 @@ These are typical (median) times. They do not include the camera's own delay, wh
 
 `host/tests/test_threads.cpp` plays the Pico with a pseudo terminal and checks sending, status and fault lines, unplugging and quick shutdown.
 
+### Start and stop bar
+
+The app opens stopped. The mount holds still until the user presses start, and the detector already runs, so the boxes can be checked first.
+
+- While stopped, the user can turn the camera 5 degrees per press, and set the left and right end where it points now. The ends have to be at least 10 degrees apart.
+- Both ends set: the Pico keeps following and searching between them. They are where the camera points, so the picture still shows about 39 degrees more on each side.
+- Turning by hand can go past the ends, so wider ones can be set. After start the mount eases back inside.
+- The ends are not saved, because the tripod moves between games.
+- `--headless` has no buttons, so it follows from the start.
+
+`Controls` holds the buttons' logic without any window code. The serial thread sends `stop` every frame while stopped, and the ends every second, so a restarted Pico gets them back. `host/tests/test_controls.cpp` presses the buttons and checks what a pretend Pico does. That one (`host/tools/sim_pico.cpp`) runs the firmware's real state machine behind a pseudo terminal, and `build/sim_pico` runs it next to the app.
+
 ### Absolute mode on the host
 
 Off by default. Turned on with `--mode abs`.
@@ -341,7 +354,7 @@ The current options stay. New ones:
 | Estimator | `src/est/` | 1D yaw Kalman filter: yaw and gyro bias |
 | Servo | `src/servo/` | 50 Hz PWM. Angle to pulse width, clamps at 80 degrees |
 | Motion | `src/ctrl/` | Stage 2 motion profile and gyro damping |
-| State machine | `src/app/` | Waiting, Tracking, Lost, Search, Link lost |
+| State machine | `src/app/` | Stopped, Waiting, Tracking, Lost, Search, Link lost |
 | USB link | `src/link/` | Runs on core 1. Reads lines, parses them, passes them to core 0 |
 | Main | `src/main.cpp` | Starts core 1 and runs the control loop on core 0 |
 
@@ -449,7 +462,7 @@ If the camera turns faster than planned, the command backs off. That damps shake
 
 ```cpp
 // src/app/state_machine.hpp
-enum class State { Waiting, Tracking, Lost, Search, LinkLost };
+enum class State { Waiting, Tracking, Lost, Search, LinkLost, Stopped };
 
 class StateMachine {
 public:
@@ -457,6 +470,10 @@ public:
     void onTarget(float yawDeg, uint32_t nowMs);                      // absolute mode
     void onNone(uint32_t nowMs);
     void tick(float currentDeg, float dt, uint32_t nowMs);  // timers, search pan, drift to center
+    void onStop(uint32_t nowMs);
+    void onTurn(float deg, uint32_t nowMs);                 // only while stopped
+    void setLimits(float aDeg, float bDeg);                 // the ends the user set
+    void clearLimits();
     void setSearchRange(float aDeg, float bDeg);            // ends of the search pan
     State state() const;
     float goalDeg() const;            // where the camera should head now
@@ -472,12 +489,15 @@ public:
 | Lost | `angle` or `target` | Tracking |
 | Lost | 5 s pass | Search |
 | Search | `angle` or `target` | Tracking |
+| Any | `stop` | Stopped |
+| Stopped | `angle` or `target` | Tracking |
+| Stopped | `none` | Lost |
 | Any | no message for 0.5 s | Link lost |
-| Link lost | any message | Waiting |
+| Link lost | any message but `stop` | Waiting |
 
-Waiting holds center. After a link loss it eases back to center at `kReturnDps` instead of jumping. If the laptop is connected and still sees nobody after 5 s, at startup or after a link loss, the search starts from there. Lost holds the last angle. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
+Waiting holds center. After a link loss it eases back to center at `kReturnDps` instead of jumping. If the laptop is connected and still sees nobody after 5 s, at startup or after a link loss, the search starts from there. Lost holds the last angle. Link lost holds still where the camera is. Stopped holds still and only moves on `turn`. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
 
-Search pans back and forth until someone is found, and never gives up. It heads first for the side the players were last on. The ends are 60 degrees each side by default: with the 78 degree camera that shows everything in front of the tripod. `setSearchRange` changes them while running, so limits set by the user can plug in there. The pan eases in and out of every turn by itself, using its own `MotionProfile` with low caps, so it is smooth with stage 2 off.
+Search pans back and forth until someone is found, and never gives up. It heads first for the side the players were last on. The ends are 60 degrees each side by default: with the 78 degree camera that shows everything in front of the tripod. `setLimits` changes them to the ends the user set, and keeps tracking between those ends too. The pan eases in and out of every turn by itself, using its own `MotionProfile` with low caps, so it is smooth with stage 2 off.
 
 When someone is found, the goal eases over to them at up to 40 degrees per second instead of jumping. Once it is there, tracking is direct again. If they vanish on the way, it finishes the move and holds, as in Lost.
 
@@ -516,7 +536,11 @@ USB serial. ASCII text, one message per line, ending in `\n`. A line is at most 
 | `angle <deg>` | Laptop to Pico | Relative | Offset of the players from the image center. Right is positive. The Pico's new goal is its current angle plus `kRelGain` times the offset |
 | `target <deg>` | Laptop to Pico | Absolute | Yaw the camera should point at, 0 is center |
 | `none` | Laptop to Pico | Both | No players seen |
-| `status <state>` | Pico to laptop | Both | `waiting`, `tracking`, `lost`, `search` or `linklost` |
+| `stop` | Laptop to Pico | Both | Hold still. Sent every frame while stopped, in place of the three above |
+| `turn <deg>` | Laptop to Pico | Both | Turn by this much. Ignored unless stopped |
+| `limits <deg> <deg>` | Laptop to Pico | Both | The two ends to stay between, sent every second. `limits off` clears them |
+| `at <deg>` | Pico to laptop | Both | Where the mount is told to point, 10 times a second |
+| `status <state>` | Pico to laptop | Both | `stopped`, `waiting`, `tracking`, `lost`, `search` or `linklost` |
 | `fault imu` | Pico to laptop | Both | The IMU stopped responding |
 | `pose <yaw> <t_us>` | Pico to laptop | Absolute | Estimated yaw in degrees and Pico time in microseconds, sent at 100 Hz |
 
@@ -532,7 +556,7 @@ Both sides use the same parser in `shared/protocol.hpp`. It has no OpenCV or Pic
 ```cpp
 // shared/protocol.hpp
 namespace proto {
-enum class Type { Angle, Target, None, Status, Fault, Pose, Invalid };
+enum class Type { Angle, Target, None, Stop, Turn, Limits, LimitsOff, Status, Fault, At, Pose, Invalid };
 
 struct Message {
     Type type = Type::Invalid;
@@ -572,6 +596,7 @@ fastbreak/
 │       ├── track/       tracker.hpp, tracker.cpp, box_kalman.hpp, box_kalman.cpp
 │       ├── aim/         aim.hpp, aim.cpp
 │       ├── link/        serial_port.hpp/.cpp, pose_history.hpp/.cpp, link_thread.hpp/.cpp
+│       ├── ui/          controls.hpp, controls.cpp
 │       └── debug/       view.hpp, view.cpp
 └── firmware/
     ├── CMakeLists.txt

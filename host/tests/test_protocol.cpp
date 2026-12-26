@@ -46,6 +46,19 @@ static void laptopToPico() {
     CHECK(proto::parse("none").type == Type::None);
     CHECK(proto::parse("none\n").type == Type::None);
     CHECK(proto::parse("none\r\n").type == Type::None);
+
+    CHECK(proto::parse("stop").type == Type::Stop);
+    CHECK(invalid("stop 1"));
+    auto turn = proto::parse("turn -5");
+    CHECK(turn.type == Type::Turn && near(turn.value, -5.f));
+    CHECK(invalid("turn"));
+    auto l = proto::parse("limits -40 35.5");
+    CHECK(l.type == Type::Limits && near(l.value, -40.f) && near(l.value2, 35.5f));
+    CHECK(proto::parse("limits off").type == Type::LimitsOff);
+    CHECK(invalid("limits"));
+    CHECK(invalid("limits 5"));
+    CHECK(invalid("limits off 5"));
+    CHECK(invalid("limits 5 nan"));
 }
 
 static void picoToLaptop() {
@@ -55,6 +68,9 @@ static void picoToLaptop() {
     CHECK(f.type == Type::Fault && std::strcmp(f.text, "imu") == 0);
     CHECK(proto::parse("status tracking_2").type == Type::Status);
     CHECK(proto::parse("status abcdefghijk").type == Type::Status);  // 11 chars, the max
+
+    auto at = proto::parse("at -12.50");
+    CHECK(at.type == Type::At && near(at.value, -12.5f));
 
     auto p = proto::parse("pose 4.25 123456");
     CHECK(p.type == Type::Pose && p.tUs == 123456u && near(p.value, 4.25f));
@@ -168,7 +184,8 @@ static void roundTrip() {
     const Message msgs[] = {
         proto::makeAngle(-79.99f), proto::makeAngle(80.f), proto::makeTarget(0.01f),
         proto::makeNone(), proto::makeStatus("waiting"), proto::makeFault("imu"),
-        proto::makePose(12.34f, 4294967295u),
+        proto::makePose(12.34f, 4294967295u), proto::makeStop(), proto::makeTurn(-5.f),
+        proto::makeLimits(-40.f, 35.5f), proto::makeLimitsOff(), proto::makeAt(-12.5f),
     };
     for (const Message& m : msgs) {
         const std::string text = fmt(m);
@@ -176,11 +193,13 @@ static void roundTrip() {
         const Message back = proto::parse(text.c_str());
         CHECK(back.type == m.type);
         CHECK(near(back.value, m.value));
+        CHECK(near(back.value2, m.value2));
         CHECK(back.tUs == m.tUs);
         CHECK(std::strcmp(back.text, m.text) == 0);
     }
 
     // The largest values still fit in one line.
+    CHECK(static_cast<int>(fmt(proto::makeLimits(-999.99f, -999.99f)).size()) <= proto::kMaxLine + 1);
     CHECK(static_cast<int>(fmt(proto::makePose(-999.99f, 4294967295u)).size()) <= proto::kMaxLine + 1);
     CHECK(static_cast<int>(fmt(proto::makeTarget(-999.99f)).size()) <= proto::kMaxLine + 1);
 }

@@ -102,6 +102,7 @@ int main(int argc, char** argv) {
     fb::Tracker tracker(cfg.tracker);
     fb::Roster roster;
     int selectedId = 0;  // person clicked in the window
+    fb::Controls controls;  // the start and stop bar
     fb::Aimer aimer(cfg.aim);
     fb::LatestValue<fb::Frame> frames;
     fb::LatestValue<fb::Target> targets;
@@ -120,6 +121,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<fb::LinkThread> link;
     if (!cfg.port.empty()) {
         link = std::make_unique<fb::LinkThread>(cfg.port, cfg.mode, targets);
+        link->setFollowing(cfg.headless);  // no window means no start button
         link->start();
     }
 
@@ -195,9 +197,11 @@ int main(int argc, char** argv) {
         if (!cfg.headless) {
             fb::ViewInfo info{fps, detectMs, link ? link->picoStatus() : "no port",
                               cfg.floorLine, cfg.filter.floorLineFrac, selectedId};
-            const fb::ViewInput input = fb::showDebugView(frame, dets, tracks, target, info);
+            const fb::ViewInput input =
+                fb::showDebugView(frame, dets, tracks, target, info, controls, link.get());
             lap(viewTime);
             if (input.quit) break;
+            controls.apply(input.action, link.get());
             if (input.clicked) selectedId = fb::idAtPoint(tracks, input.click);
             if (input.player >= 0 && selectedId > 0) {
                 roster.assign(selectedId, input.player);

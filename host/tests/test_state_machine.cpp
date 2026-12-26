@@ -303,6 +303,90 @@ static void searchRange() {
     CHECK(near(sm2.goalDeg(), 12.f));
 }
 
+static void stopAndTurn() {
+    StateMachine sm;
+    sm.onStop(0);
+    CHECK(sm.state() == State::Stopped);
+    CHECK(std::strcmp(fb::stateName(sm.state()), "stopped") == 0);
+    uint32_t now = 0;
+    auto stopped = [&](uint32_t ms) {
+        for (uint32_t t = 0; t < ms; t += kStepMs) {
+            now += kStepMs;
+            sm.onStop(now);
+            sm.tick(0.f, kDt, now);
+        }
+    };
+    stopped(20000);
+    CHECK(sm.state() == State::Stopped && near(sm.goalDeg(), 0.f));  // no search, no drift
+    sm.onTurn(-5.f, now);
+    sm.onTurn(-5.f, now);
+    stopped(1000);
+    CHECK(near(sm.goalDeg(), -10.f));
+    sm.onTurn(-500.f, now);
+    stopped(5000);
+    CHECK(near(sm.goalDeg(), -cfg::kLimitDeg));
+    sm.onTurn(std::numeric_limits<float>::quiet_NaN(), now);
+    stopped(100);
+    CHECK(near(sm.goalDeg(), -cfg::kLimitDeg));
+
+    // Started with nobody in view: hold, then search. Turning does nothing now.
+    sm.onNone(now);
+    CHECK(sm.state() == State::Lost);
+    sm.onTurn(20.f, now);
+    CHECK(near(sm.goalDeg(), -cfg::kLimitDeg));
+    now = runNone(sm, now, cfg::kLostToSearchMs + 10);
+    CHECK(sm.state() == State::Search);
+
+    // The app goes away while stopped, then comes back still stopped.
+    StateMachine sm2;
+    sm2.onStop(0);
+    run(sm2, 0, cfg::kLinkTimeoutMs + 10, 12.f);
+    CHECK(sm2.state() == State::LinkLost);
+    sm2.onStop(1000);
+    CHECK(sm2.state() == State::Stopped && near(sm2.goalDeg(), 12.f));
+}
+
+static void userLimits() {
+    StateMachine sm;
+    sm.setLimits(40.f, -20.f);  // any order
+    sm.onTarget(70.f, 0);
+    CHECK(near(sm.goalDeg(), 40.f));
+    sm.onTarget(-70.f, 5);
+    CHECK(near(sm.goalDeg(), -20.f));
+    sm.setLimits(std::numeric_limits<float>::quiet_NaN(), 0.f);  // ignored
+    sm.onTarget(70.f, 10);
+    CHECK(near(sm.goalDeg(), 40.f));
+
+    // Ends that leave the center out: Waiting goes to the nearer end.
+    StateMachine sm2;
+    sm2.setLimits(20.f, 60.f);
+    uint32_t now = runNone(sm2, 0, 3000);
+    CHECK(sm2.state() == State::Waiting && near(sm2.goalDeg(), 20.f));
+    now = runNone(sm2, now, 20000);
+    const Sweep s = recordSearch(sm2, now);
+    CHECK(near(s.lo, 20.f) && near(s.hi, 60.f));
+
+    // Tighter ends in the middle of a game: ease in, no jump.
+    StateMachine sm3;
+    sm3.onTarget(70.f, 0);
+    sm3.setLimits(-30.f, 30.f);
+    now = 0;
+    float last = sm3.goalDeg(), biggest = 0.f;
+    for (int i = 0; i < 3 * cfg::kLoopHz; ++i) {
+        now += kStepMs;
+        sm3.onTarget(70.f, now);
+        sm3.tick(0.f, kDt, now);
+        biggest = std::fmax(biggest, std::fabs(sm3.goalDeg() - last));
+        last = sm3.goalDeg();
+    }
+    CHECK(near(last, 30.f));
+    CHECK(biggest < cfg::kDeadbandDeg + 0.1f);  // the last degree goes in one step
+
+    sm3.clearLimits();
+    sm3.onTarget(70.f, now);
+    CHECK(near(sm3.goalDeg(), 70.f));
+}
+
 static void reacquire() {
     // Lost -> Tracking.
     StateMachine sm;
@@ -560,6 +644,8 @@ int main() {
     searchSweep();
     searchStartsTowardPlayers();
     searchRange();
+    stopAndTurn();
+    userLimits();
     reacquire();
     findsPlayersOnMount();
     linkTimeout();

@@ -14,6 +14,7 @@ const char* stateName(State s) {
         case State::Lost:     return "lost";
         case State::Search:   return "search";
         case State::LinkLost: return "linklost";
+        case State::Stopped:  return "stopped";
     }
     return "unknown";
 }
@@ -37,15 +38,43 @@ void StateMachine::setGoal(float deg) {
     goal_ = deg;
 }
 
-// Moves the goal toward 0 at kReturnDps and stops exactly at 0.
+// Moves the goal toward center at kReturnDps and stops exactly there. If the
+// user's limits leave center out, it goes to the nearer end instead.
 void StateMachine::driftToCenter(float dt) {
     if (dt <= 0.f) return;
     const float step = cfg::kReturnDps * dt;
-    if (std::fabs(goal_) <= step) {
-        goal_ = 0.f;
+    const float home = std::clamp(0.f, min_, max_);
+    if (std::fabs(goal_ - home) <= step) {
+        goal_ = home;
     } else {
-        goal_ -= (goal_ > 0.f ? step : -step);
+        goal_ -= (goal_ > home ? step : -step);
     }
+}
+
+void StateMachine::onMessage(const proto::Message& m, float currentDeg, uint32_t nowMs) {
+    switch (m.type) {
+        case proto::Type::Angle:     onAngle(m.value, currentDeg, nowMs); break;
+        case proto::Type::Target:    onTarget(m.value, nowMs); break;
+        case proto::Type::None:      onNone(nowMs); break;
+        case proto::Type::Stop:      onStop(nowMs); break;
+        case proto::Type::Turn:      onTurn(m.value, nowMs); break;
+        case proto::Type::Limits:    setLimits(m.value, m.value2); break;
+        case proto::Type::LimitsOff: clearLimits(); break;
+        default: break;
+    }
+}
+
+void StateMachine::setLimits(float aDeg, float bDeg) {
+    if (!std::isfinite(aDeg) || !std::isfinite(bDeg)) return;
+    min_ = std::clamp(std::min(aDeg, bDeg), -cfg::kLimitDeg, cfg::kLimitDeg);
+    max_ = std::clamp(std::max(aDeg, bDeg), -cfg::kLimitDeg, cfg::kLimitDeg);
+    setSearchRange(min_, max_);
+}
+
+void StateMachine::clearLimits() {
+    min_ = -cfg::kLimitDeg;
+    max_ = cfg::kLimitDeg;
+    setSearchRange(cfg::kSearchMinDeg, cfg::kSearchMaxDeg);
 }
 
 void StateMachine::setSearchRange(float aDeg, float bDeg) {
@@ -68,16 +97,19 @@ void StateMachine::startSearch() {
     aimAtSearchEnd();
 }
 
-// Players at deg. The goal goes straight there, except right after a search:
-// then it eases over, because the players can be far from where the pan is.
+// Players at deg. The goal goes straight there, except after a search or a stop,
+// or from outside the limits: then it eases over, because it can be a long way.
 void StateMachine::aimAt(float deg) {
-    if (state_ == State::Search) {
+    deg = std::clamp(deg, min_, max_);
+    const bool outside = goal_ < min_ || goal_ > max_;
+    if (state_ == State::Search || state_ == State::Stopped || (outside && !catchingUp_)) {
+        if (state_ != State::Search) easer_.reset(goal_);
         catchingUp_ = true;
         easer_.setCaps(cfg::kCatchUpDps, cfg::kCatchUpAccDps2);
     }
     enter(State::Tracking);
     if (catchingUp_) {
-        easer_.setTarget(std::clamp(deg, -cfg::kLimitDeg, cfg::kLimitDeg));
+        easer_.setTarget(deg);
     } else {
         setGoal(deg);
     }
@@ -113,7 +145,7 @@ void StateMachine::onTarget(float yawDeg, uint32_t nowMs) {
 
 void StateMachine::onNone(uint32_t nowMs) {
     heardFromLaptop(nowMs);
-    if (state_ == State::Tracking) {
+    if (state_ == State::Tracking || state_ == State::Stopped) {
         enter(State::Lost);
         lostSinceMs_ = nowMs;
     } else if (state_ == State::Waiting && !waitTimed_) {
@@ -121,6 +153,23 @@ void StateMachine::onNone(uint32_t nowMs) {
         lostSinceMs_ = nowMs;
     }
     // After the first "none" the timer keeps running. Search keeps panning.
+}
+
+void StateMachine::onStop(uint32_t nowMs) {
+    heardFromLaptop(nowMs);
+    if (state_ == State::Stopped) return;  // comes every frame while stopped
+    enter(State::Stopped);
+    catchingUp_ = false;
+    easer_.reset(goal_);
+    easer_.setTarget(goal_);
+    easer_.setCaps(cfg::kTurnDps, cfg::kTurnAccDps2);
+}
+
+void StateMachine::onTurn(float deg, uint32_t nowMs) {
+    heardFromLaptop(nowMs);
+    if (state_ != State::Stopped || !std::isfinite(deg)) return;
+    // From the last target, so quick presses add up.
+    easer_.setTarget(std::clamp(easer_.target() + deg, -cfg::kLimitDeg, cfg::kLimitDeg));
 }
 
 void StateMachine::tick(float currentDeg, float dt, uint32_t nowMs) {
@@ -160,6 +209,9 @@ void StateMachine::tick(float currentDeg, float dt, uint32_t nowMs) {
                     setGoal(easer_.target());
                 }
             }
+            break;
+        case State::Stopped:
+            setGoal(easer_.step(dt));
             break;
         case State::LinkLost:
             break;

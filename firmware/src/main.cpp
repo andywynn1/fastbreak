@@ -54,14 +54,7 @@ int main() {
 
         // 2. Handle messages from the laptop.
         proto::Message m;
-        while (usbLinkPopCommand(m)) {
-            switch (m.type) {
-                case proto::Type::Angle:  sm.onAngle(m.value, current, nowMs); break;
-                case proto::Type::Target: sm.onTarget(m.value, nowMs); break;
-                case proto::Type::None:   sm.onNone(nowMs); break;
-                default: break;
-            }
-        }
+        while (usbLinkPopCommand(m)) sm.onMessage(m, current, nowMs);
         sm.tick(current, dt, nowMs);
         if (sm.changed()) usbLinkSend(proto::makeStatus(stateName(sm.state())));
 
@@ -76,7 +69,8 @@ int main() {
             servo.setAngle(sm.goalDeg());  // stage 1: straight to the goal
         }
 
-        // 4. Pose for absolute mode.
+        // 4. Where the mount points, for the start and stop screen, and pose for absolute mode.
+        if (tick % (cfg::kLoopHz / cfg::kAtHz) == 0) usbLinkSend(proto::makeAt(sm.goalDeg()));
         if (cfg::kSendPose && imuOk && tick % poseEvery == 0) {
             usbLinkSend(proto::makePose(yaw.yaw(), time_us_32()));
         }

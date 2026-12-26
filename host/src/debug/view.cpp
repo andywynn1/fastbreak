@@ -78,7 +78,7 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
 
 ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
                         const std::vector<Track>& tracks, const Target& target,
-                        const ViewInfo& info) {
+                        const ViewInfo& info, const Controls& controls, const LinkThread* link) {
     static cv::Point clicked(-1, -1);
     static bool opened = false;
     if (!opened) {
@@ -87,12 +87,20 @@ ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
         opened = true;
     }
 
-    cv::imshow(kWindow, drawDebugView(frame, dets, tracks, target, info));
+    const cv::Mat picture = drawDebugView(frame, dets, tracks, target, info);
+    cv::Mat window(picture.rows + kBarHeight, picture.cols, picture.type());
+    picture.copyTo(window.rowRange(0, picture.rows));
+    cv::Mat bar = window.rowRange(picture.rows, window.rows);
+    drawBar(bar, controls, link);
+    cv::imshow(kWindow, window);
     const int key = cv::waitKey(1);  // also delivers mouse clicks
 
     ViewInput input;
     input.quit = key == 'q' || key == 27;
-    if (info.floorLine && key == 'c') {
+    input.action = actionForKey(key);
+    if (clicked.y >= picture.rows) {
+        input.action = actionAt({clicked.x, clicked.y - picture.rows}, picture.cols);
+    } else if (info.floorLine && key == 'c') {
         input.floorChanged = true;
     } else if (info.floorLine && clicked.y > 0 && clicked.y < frame.image.rows) {
         input.floorChanged = true;

@@ -50,7 +50,7 @@ struct FakePico {
     }
     void send(const std::string& s) { CHECK(::write(fd, s.data(), s.size()) == (ssize_t)s.size()); }
 
-    // Next line, or "" after the timeout.
+    // Next line, or "" after the timeout. Skips the limits, which come every second.
     std::string line(int timeoutMs) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         while (std::chrono::steady_clock::now() < end) {
@@ -58,6 +58,7 @@ struct FakePico {
             if (nl != std::string::npos) {
                 const std::string out = pending.substr(0, nl);
                 pending.erase(0, nl + 1);
+                if (out.find("limits") == 0) continue;
                 return out;
             }
             pollfd p{fd, POLLIN, 0};
@@ -130,6 +131,18 @@ int main() {
         CHECK(waitStatus(link, "tracking", 500));
         pico->send("garbage\nfault imu\n");
         CHECK(waitStatus(link, "fault imu", 500));
+
+        // Stopped: "stop" instead of angles, and turns go through.
+        link.setFollowing(false);
+        targets.put(aimAt(12.5f));
+        CHECK(pico->line(1000) == "stop");
+        link.turn(-5.f);
+        CHECK(pico->line(1000) == "turn -5.00");
+        CHECK(!link.mountDeg());
+        pico->send("at -5.00\n");
+        for (int i = 0; i < 100 && !link.mountDeg(); ++i) std::this_thread::sleep_for(5ms);
+        CHECK(link.mountDeg() == -5.f);
+        link.setFollowing(true);
 
         const auto s = link.latency().summary();
         CHECK(s.count == 2);

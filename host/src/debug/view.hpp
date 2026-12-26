@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "ui/controls.hpp"
 
 #include <string>
 #include <vector>
@@ -29,12 +30,13 @@ struct ViewInput {
     float floorLineFrac = 0.f;   // the new value
     bool clicked = false;        // clicked in the picture, floor line off
     cv::Point2f click;
+    Action action = Action::None;  // a button or key of the bar
     int player = -1;             // pressed 1 to 9, 0 for player 10, or x for 0 = nobody
 };
 
-// Draws and shows the window.
+// Draws and shows the window, with the start and stop bar under the picture.
 ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
                         const std::vector<Track>& tracks, const Target& target,
-                        const ViewInfo& info);
+                        const ViewInfo& info, const Controls& controls, const LinkThread* link);
 
 }  // namespace fb

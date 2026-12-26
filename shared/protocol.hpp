@@ -16,17 +16,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace proto {
 
 constexpr int kMaxLine = 32;       // characters, not counting '\n'
 constexpr float kMaxAbsValue = 1000.f;  // angles past this are junk, not real data
 
-enum class Type { Angle, Target, None, Status, Fault, Pose, Invalid };
+enum class Type {
+    Angle, Target, None,            // laptop to Pico, one per frame while following
+    Stop, Turn, Limits, LimitsOff,  // laptop to Pico, start and stop screen
+    Status, Fault, At, Pose,        // Pico to laptop
+    Invalid
+};
 
 struct Message {
     Type type = Type::Invalid;
-    float value = 0.f;   // angle, target or yaw, in degrees
+    float value = 0.f;   // angle, target, turn, at or yaw, in degrees. For limits, one end
+    float value2 = 0.f;  // limits only: the other end
     uint32_t tUs = 0;    // pose only: Pico time in microseconds
     char text[12] = {};  // status or fault name
 };
@@ -125,6 +132,17 @@ inline Message parse(const char* line) {
         out.type = Type::Target;
     } else if (std::strcmp(cmd, "none") == 0 && count == 1) {
         out.type = Type::None;
+    } else if (std::strcmp(cmd, "stop") == 0 && count == 1) {
+        out.type = Type::Stop;
+    } else if (std::strcmp(cmd, "turn") == 0 && count == 2 && detail::parseFloat(tok[1], out.value)) {
+        out.type = Type::Turn;
+    } else if (std::strcmp(cmd, "limits") == 0 && count == 2 && std::strcmp(tok[1], "off") == 0) {
+        out.type = Type::LimitsOff;
+    } else if (std::strcmp(cmd, "limits") == 0 && count == 3 &&
+               detail::parseFloat(tok[1], out.value) && detail::parseFloat(tok[2], out.value2)) {
+        out.type = Type::Limits;
+    } else if (std::strcmp(cmd, "at") == 0 && count == 2 && detail::parseFloat(tok[1], out.value)) {
+        out.type = Type::At;
     } else if (std::strcmp(cmd, "status") == 0 && count == 2 &&
                detail::copyWord(tok[1], out.text, sizeof(out.text))) {
         out.type = Type::Status;
@@ -144,8 +162,10 @@ inline Message parse(const char* line) {
 // doesn't fit or the message is Invalid.
 inline int format(const Message& m, char* out, int size) {
     if (out == nullptr || size <= 0) return -1;
-    const bool hasValue = m.type == Type::Angle || m.type == Type::Target || m.type == Type::Pose;
-    if (hasValue && !(m.value > -kMaxAbsValue && m.value < kMaxAbsValue)) return -1;
+    // Unused values are 0, so checking both every time is fine. Also catches NaN.
+    for (const float v : {m.value, m.value2}) {
+        if (!(v > -kMaxAbsValue && v < kMaxAbsValue)) return -1;
+    }
     const bool hasText = m.type == Type::Status || m.type == Type::Fault;
     if (hasText && (std::memchr(m.text, '\0', sizeof(m.text)) == nullptr || !detail::isWord(m.text))) {
         return -1;
@@ -155,6 +175,11 @@ inline int format(const Message& m, char* out, int size) {
         case Type::Angle:  n = std::snprintf(out, size, "angle %.2f\n", m.value); break;
         case Type::Target: n = std::snprintf(out, size, "target %.2f\n", m.value); break;
         case Type::None:   n = std::snprintf(out, size, "none\n"); break;
+        case Type::Stop:   n = std::snprintf(out, size, "stop\n"); break;
+        case Type::Turn:   n = std::snprintf(out, size, "turn %.2f\n", m.value); break;
+        case Type::Limits: n = std::snprintf(out, size, "limits %.2f %.2f\n", m.value, m.value2); break;
+        case Type::LimitsOff: n = std::snprintf(out, size, "limits off\n"); break;
+        case Type::At:     n = std::snprintf(out, size, "at %.2f\n", m.value); break;
         case Type::Status: n = std::snprintf(out, size, "status %s\n", m.text); break;
         case Type::Fault:  n = std::snprintf(out, size, "fault %s\n", m.text); break;
         case Type::Pose:
@@ -171,6 +196,13 @@ inline int format(const Message& m, char* out, int size) {
 inline Message makeAngle(float deg)  { Message m; m.type = Type::Angle;  m.value = deg; return m; }
 inline Message makeTarget(float deg) { Message m; m.type = Type::Target; m.value = deg; return m; }
 inline Message makeNone()            { Message m; m.type = Type::None; return m; }
+inline Message makeStop()            { Message m; m.type = Type::Stop; return m; }
+inline Message makeTurn(float deg)   { Message m; m.type = Type::Turn;   m.value = deg; return m; }
+inline Message makeAt(float deg)     { Message m; m.type = Type::At;     m.value = deg; return m; }
+inline Message makeLimitsOff()       { Message m; m.type = Type::LimitsOff; return m; }
+inline Message makeLimits(float aDeg, float bDeg) {
+    Message m; m.type = Type::Limits; m.value = aDeg; m.value2 = bDeg; return m;
+}
 inline Message makePose(float yawDeg, uint32_t tUs) {
     Message m; m.type = Type::Pose; m.value = yawDeg; m.tUs = tUs; return m;
 }
