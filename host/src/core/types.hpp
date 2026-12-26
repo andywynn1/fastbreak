@@ -35,7 +35,8 @@ struct Track {
 
 struct Target {
     bool hasPlayers = false;
-    float xPx = 0.f;        // average of player box centers
+    float xPx = 0.f;        // where to aim, steadied
+    float averageXPx = 0.f; // plain average of player box centers
     float offsetDeg = 0.f;  // right is positive
     TimeUs captureUs = 0;   // capture time of the frame it came from
 };

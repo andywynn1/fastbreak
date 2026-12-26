@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
 
     fb::CameraMotion cameraMotion;
     fb::Tracker tracker(cfg.tracker);
+    fb::Aimer aimer(cfg.aim);
     fb::LatestValue<fb::Frame> frames;
     fb::LatestValue<fb::Target> targets;
 
@@ -132,7 +133,7 @@ int main(int argc, char** argv) {
         trackUsInWindow += fb::nowUs() - trackStart;
         fb::markPlayers(tracks, cfg.filter, frame.image.size());
         const fb::Target target =
-            fb::computeTarget(tracks, frame.image.size(), frame.captureUs, cfg.aim);
+            aimer.update(tracks, frame.image.size(), frame.captureUs, motion);
         targets.put(target);
 
         ++framesInWindow;

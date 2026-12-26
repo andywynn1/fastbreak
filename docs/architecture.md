@@ -78,7 +78,8 @@ struct Track {
 
 struct Target {
     bool hasPlayers = false;
-    float xPx = 0.f;                  // average of player box centers
+    float xPx = 0.f;                  // where to aim, steadied
+    float averageXPx = 0.f;           // plain average of player box centers
     float offsetDeg = 0.f;            // right is positive
     TimeUs captureUs = 0;             // capture time of the frame it came from
 };
@@ -183,7 +184,7 @@ Target computeTarget(const std::vector<Track>& tracks, cv::Size frame,
                      TimeUs captureUs, const AimConfig& cfg);
 ```
 
-Target x is the average of the box centers of tracks marked as players. The offset is `(xPx - width / 2) / width * hfovDeg`. A more exact version with `atan` and the focal length can replace it later. If no players are left, `hasPlayers` is false and the link sends `none`.
+Target x is the average of the box centers of tracks marked as players. The offset is `(xPx - width / 2) / width * hfovDeg`. `Aimer` then steadies it: when someone joins or leaves the average, the jump is eased out over about a second. When the same people stay in, their movement passes straight through, so the aim does not lag. The camera motion is removed first. A more exact version with `atan` and the focal length can replace it later. If no players are left, `hasPlayers` is false and the link sends `none`.
 
 ### Link
 

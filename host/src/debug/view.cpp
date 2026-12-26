@@ -41,6 +41,8 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
                     cv::FONT_HERSHEY_SIMPLEX, 0.6, {255, 255, 0}, 2);
     }
     if (target.hasPlayers) {
+        const int ax = static_cast<int>(target.averageXPx);
+        cv::line(img, {ax, 0}, {ax, img.rows}, {0, 120, 120}, 1);  // plain average, thin
         const int tx = static_cast<int>(target.xPx);
         cv::line(img, {tx, 0}, {tx, img.rows}, {0, 255, 255}, 2);  // target x
     }

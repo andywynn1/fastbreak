@@ -41,7 +41,7 @@ In VS Code, open the `host/` folder and use the CMake Tools extension to configu
 
 Press `q` or `Esc` to quit.
 
-Green boxes are players with their ID. Red boxes are tracked people the filters ignore, like bystanders. Thin gray boxes are the raw detections. The yellow line is where the camera should aim.
+Green boxes are players with their ID. Red boxes are tracked people the filters ignore, like bystanders. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain average before smoothing.
 
 Options:
 

@@ -96,3 +96,9 @@ add_executable(test_tracker tests/test_tracker.cpp)
 target_link_libraries(test_tracker PRIVATE fastbreak_core)
 target_compile_options(test_tracker PRIVATE -Wall -Wextra)
 add_test(NAME tracker COMMAND test_tracker)
+
+# Aim point on made-up tracks.
+add_executable(test_aim tests/test_aim.cpp)
+target_link_libraries(test_aim PRIVATE fastbreak_core)
+target_compile_options(test_aim PRIVATE -Wall -Wextra)
+add_test(NAME aim COMMAND test_aim)
