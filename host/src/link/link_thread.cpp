@@ -27,15 +27,27 @@ std::string LinkThread::picoStatus() const {
     return status_;
 }
 
+void LinkThread::setStatus(const std::string& status) {
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    status_ = status;
+}
+
 void LinkThread::run() {
     while (running_) {
-        if (!port_.isOpen() && !port_.open(portPath_)) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));  // retry every second
-            continue;
+        if (!port_.isOpen()) {
+            setStatus(kNotConnected);
+            if (!port_.open(portPath_)) {
+                // Retry every second, in small sleeps so stop() does not have to wait.
+                for (int i = 0; i < 20 && running_; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                continue;
+            }
+            setStatus("connected");
         }
 
-        // TODO: read lines and wait for targets without one blocking the other.
-        // Simple version: short timeouts on both.
+        // Short waits on both, so neither reading nor sending holds up the other.
+        // A target waits 1 ms at most, and a line from the Pico 10 ms.
         std::string line;
         while (port_.readLine(line, 1)) handleLine(line);
 
@@ -54,7 +66,10 @@ void LinkThread::run() {
         }
 
         char buf[proto::kMaxLine + 2];
-        if (proto::format(msg, buf, sizeof(buf)) > 0 && !port_.writeLine(buf)) {
+        if (proto::format(msg, buf, sizeof(buf)) <= 0) continue;
+        if (port_.writeLine(buf)) {
+            latency_.add(nowUs() - t.captureUs);
+        } else {
             port_.close();  // reconnect next loop
         }
     }
@@ -64,13 +79,11 @@ void LinkThread::run() {
 void LinkThread::handleLine(const std::string& line) {
     const proto::Message m = proto::parse(line.c_str());
     switch (m.type) {
-        case proto::Type::Status: {
-            std::lock_guard<std::mutex> lock(statusMutex_);
-            status_ = m.text;
+        case proto::Type::Status:
+            setStatus(m.text);
             break;
-        }
         case proto::Type::Fault:
-            // TODO: show in the debug view.
+            setStatus(std::string("fault ") + m.text);
             break;
         case proto::Type::Pose:
             if (mode_ == AimMode::Absolute) poses_.add(m.tUs, nowUs(), m.value);

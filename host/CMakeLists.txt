@@ -102,3 +102,9 @@ add_executable(test_aim tests/test_aim.cpp)
 target_link_libraries(test_aim PRIVATE fastbreak_core)
 target_compile_options(test_aim PRIVATE -Wall -Wextra)
 add_test(NAME aim COMMAND test_aim)
+
+# Serial thread against a pretend Pico, and the newest-value mailbox.
+add_executable(test_threads tests/test_threads.cpp)
+target_link_libraries(test_threads PRIVATE fastbreak_core)
+target_compile_options(test_threads PRIVATE -Wall -Wextra)
+add_test(NAME threads COMMAND test_threads)

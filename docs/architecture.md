@@ -234,7 +234,21 @@ public:
 };
 ```
 
-Each stage logs its time per frame, so we can see where the latency goes.
+Each stage logs its time per frame (`src/core/stage_timer.hpp`), so we can see where the latency goes. Measured on an M2 Pro with 720p video and a pretend Pico on Dec 25, 2026:
+
+| Stage | With window | `--headless` |
+| --- | --- | --- |
+| Wait for a turn | 15 ms | 0 ms |
+| Detect | 30 ms | 29 ms |
+| Track, with camera motion | 3 ms | 3 ms |
+| Filter and aim | under 0.1 ms | under 0.1 ms |
+| Debug view | 16 ms | none |
+| Camera to USB, typical | 49 ms | 33 ms |
+| FPS | 20 | 30 |
+
+These are typical (median) times. They do not include the camera's own delay, which needs the real webcam (CV-8).
+
+`host/tests/test_threads.cpp` plays the Pico with a pseudo terminal and checks sending, status and fault lines, unplugging and quick shutdown.
 
 ### Absolute mode on the host
 
@@ -471,7 +485,7 @@ fastbreak/
 │   └── src/
 │       ├── main.cpp
 │       ├── config.hpp
-│       ├── core/        types.hpp, clock.cpp, latest_value.hpp
+│       ├── core/        types.hpp, clock.cpp, latest_value.hpp, stage_timer.hpp
 │       ├── capture/     capture.hpp, capture.cpp
 │       ├── detect/      detector.hpp, detector.cpp, dnn_detector.hpp/.cpp, ort_detector.hpp/.cpp
 │       ├── filter/      filters.hpp, filters.cpp

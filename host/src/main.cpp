@@ -5,6 +5,7 @@
 #include "capture/capture.hpp"
 #include "config.hpp"
 #include "core/latest_value.hpp"
+#include "core/stage_timer.hpp"
 #include "debug/view.hpp"
 #include "detect/detector.hpp"
 #include "filter/filters.hpp"
@@ -56,6 +57,12 @@ bool parseArgs(int argc, char** argv, fb::Config& cfg) {
         }
     }
     return true;
+}
+
+void printStage(const char* name, const fb::StageTimer& timer) {
+    const fb::StageTimer::Summary s = timer.summary();
+    if (s.count == 0) return;
+    std::printf("%-18s %8.1f %8.1f %8.1f\n", name, s.typicalMs, s.slowMs, s.worstMs);
 }
 
 }  // namespace
@@ -110,8 +117,8 @@ int main(int argc, char** argv) {
     int framesInWindow = 0;
     double fps = 0.0;
     double detectMs = 0.0;
-    fb::TimeUs detectUsInWindow = 0;
-    fb::TimeUs trackUsInWindow = 0;
+    fb::StageTimer waitTime, detectTime, trackTime, aimTime, viewTime, totalTime;
+    uint64_t firstIndex = 0, lastIndex = 0, handled = 0;
 
     for (;;) {
         if (!frames.waitNew(frame, 100)) {
@@ -119,37 +126,49 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (handled++ == 0) firstIndex = frame.index;
+        lastIndex = frame.index;
+
+        // Each lap() is the time since the one before it.
+        fb::TimeUs mark = fb::nowUs();
+        waitTime.add(mark - frame.captureUs);
+        auto lap = [&mark](fb::StageTimer& stage) {
+            const fb::TimeUs now = fb::nowUs();
+            stage.add(now - mark);
+            mark = now;
+        };
+
         std::vector<fb::Detection> dets;
         if (detector) {
-            const fb::TimeUs start = fb::nowUs();
             dets = detector->detect(frame.image);
-            detectUsInWindow += fb::nowUs() - start;
             dets = fb::filterDetections(dets, cfg.filter, frame.image.size());
         }
-        const fb::TimeUs trackStart = fb::nowUs();
+        lap(detectTime);
         fb::addJerseyColors(frame.image, dets);
         const cv::Matx33d motion = cameraMotion.update(frame.image, dets);
         std::vector<fb::Track> tracks = tracker.update(dets, motion);
-        trackUsInWindow += fb::nowUs() - trackStart;
+        lap(trackTime);
         fb::markPlayers(tracks, cfg.filter, frame.image.size());
         const fb::Target target =
             aimer.update(tracks, frame.image.size(), frame.captureUs, motion);
         targets.put(target);
+        lap(aimTime);
+        totalTime.add(mark - frame.captureUs);
 
         ++framesInWindow;
         const double elapsed = (fb::nowUs() - windowStart) / 1e6;
         if (elapsed >= 1.0) {
             fps = framesInWindow / elapsed;
-            detectMs = detectUsInWindow / 1000.0 / framesInWindow;
-            const double trackMs = trackUsInWindow / 1000.0 / framesInWindow;
-            trackUsInWindow = 0;
+            detectMs = detectTime.takeWindowMs();
             framesInWindow = 0;
-            detectUsInWindow = 0;
             windowStart = fb::nowUs();
             int people = 0;
             for (const auto& t : tracks) people += t.id > 0 && t.missed == 0;
-            std::printf("FPS: %.1f  detect: %.1f ms  track: %.1f ms  people: %d\n", fps, detectMs,
-                        trackMs, people);
+            std::printf("FPS %.1f | wait %.1f  detect %.1f  track %.1f  aim %.1f  view %.1f | "
+                        "camera to angle %.1f ms | people %d\n",
+                        fps, waitTime.takeWindowMs(), detectMs, trackTime.takeWindowMs(),
+                        aimTime.takeWindowMs(), viewTime.takeWindowMs(), totalTime.takeWindowMs(),
+                        people);
             std::fflush(stdout);
         }
 
@@ -157,6 +176,7 @@ int main(int argc, char** argv) {
             fb::ViewInfo info{fps, detectMs, link ? link->picoStatus() : "no port",
                               cfg.floorLine, cfg.filter.floorLineFrac};
             const fb::ViewInput input = fb::showDebugView(frame, dets, tracks, target, info);
+            lap(viewTime);
             if (input.quit) break;
             if (input.floorChanged) {
                 cfg.filter.floorLineFrac = input.floorLineFrac;
@@ -170,6 +190,20 @@ int main(int argc, char** argv) {
     running = false;
     if (link) link->stop();
     captureThread.join();
-    std::cout << "Done\n";
+
+    std::printf("\n%-18s %8s %8s %8s  (ms)\n", "stage", "typical", "slow 5%", "worst");
+    printStage("wait for a turn", waitTime);
+    printStage("detect", detectTime);
+    printStage("track", trackTime);
+    printStage("filter and aim", aimTime);
+    printStage("debug view", viewTime);
+    printStage("camera to angle", totalTime);
+    if (link) printStage("camera to USB", link->latency());
+    if (handled > 0) {
+        const uint64_t captured = lastIndex - firstIndex + 1;
+        std::printf("Used %llu of %llu frames. The rest were skipped to stay on the newest one.\n",
+                    static_cast<unsigned long long>(handled),
+                    static_cast<unsigned long long>(captured));
+    }
     return 0;
 }

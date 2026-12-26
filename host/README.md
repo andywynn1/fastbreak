@@ -41,6 +41,8 @@ In VS Code, open the `host/` folder and use the CMake Tools extension to configu
 
 Press `q` or `Esc` to quit.
 
+Once a second it prints the FPS and how many ms each stage takes. When it quits it prints a summary for the whole run. "Camera to angle" is how old a frame is when its angle is ready. The debug window costs about 16 ms a frame, so use `--headless` when the mount is running for real.
+
 Green boxes are players with their ID. Red boxes are tracked people the filters ignore, like bystanders. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain average before smoothing.
 
 Options:
