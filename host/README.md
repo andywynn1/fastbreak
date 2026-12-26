@@ -49,7 +49,7 @@ Press `q` or `Esc` to quit.
 
 Once a second it prints the FPS and how many ms each stage takes. When it quits it prints a summary for the whole run. "Camera to angle" is how old a frame is when its angle is ready. The debug window costs about 16 ms a frame, so use `--headless` when the mount is running for real.
 
-Green boxes are players with their ID. Red boxes are refs (ignored) and people who have stood still for 10 s (they count very little). An arrow shows where a moving player will be in half a second. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain middle of the group, to compare.
+Green boxes are players with their ID. Red boxes are refs (ignored) and people who have stood still for 10 s or are right at the camera with their feet out of the picture (both count very little). An arrow shows where a moving player will be in half a second. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain middle of the group, to compare.
 
 To name a player, click them in the window, then press `1` to `9`, or `0` for player 10. They turn blue with `P` and their number. If the tracker loses them and gives them a new ID, click and press the same number again. `x` clears a number. Clicking is off while `--floor-line` is on, because clicks set the line then.
 
@@ -66,6 +66,15 @@ Options:
 | `--floor-line` | Ignore people whose feet are above a line you click (`c` clears it). Saved in `data/settings.yml`. Only for a camera that never moves. Off by default. |
 | `--headless` | Run without a window. |
 | `--reid` | Tell players apart with a second network, so lost players can get their old ID back. Slower: about 17 FPS instead of 27. |
+
+## Filter score
+
+```bash
+./build/filter_score                  # does the aim follow only the players? takes about 10 seconds
+./build/filter_score refStripes=2.5   # try a setting without building again
+```
+
+It replays 12 labeled 30 second stretches from four games. It prints how many refs and background people still count toward the aim, how many players are left out, and how far that pulls the aim off. The labels are in `data/id_labels/*.people`, not in Git.
 
 ## ID score
 

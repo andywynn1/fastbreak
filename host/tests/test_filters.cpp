@@ -58,9 +58,9 @@ int main() {
         return t;
     };
     auto roles = [](std::vector<fb::Track> tracks) {
-        fb::assignRoles(tracks, {});
+        fb::assignRoles(tracks, {}, kFrame);
         std::string s;
-        for (const auto& t : tracks) s += "PSR"[static_cast<int>(t.role)];
+        for (const auto& t : tracks) s += "PSRC"[static_cast<int>(t.role)];
         return s;
     };
     CHECK(roles({track(400, 25, 2), track(550, 25, 0.2f)}) == "PS");  // bystander
@@ -68,6 +68,11 @@ int main() {
     CHECK(roles({track(400, 25, 2), track(550, 25, 2, 0, true)}) == "PR");
     CHECK(roles({track(100, 25, 2), track(150, 25, 2), track(200, 25, 2), track(250, 25, 2),
                  track(950, 25, 2, 2.5f)}) == "PPPPP");  // far from the group: a fast break
+    fb::Track close = track(400, 25, 2);
+    close.box.y = 800.f;  // reaches the bottom of the 1000 px high frame
+    CHECK(roles({close, track(550, 25, 2)}) == "CP");
+    close.refShirt = true;
+    CHECK(roles({close}) == "R");
     CHECK(roles({}).empty());
 
     // Saved settings.

@@ -59,6 +59,11 @@ add_executable(id_score tools/id_score.cpp)
 target_link_libraries(id_score PRIVATE fastbreak_core)
 target_compile_options(id_score PRIVATE -Wall -Wextra)
 
+# Scores who the aim follows: refs and background people out, players in.
+add_executable(filter_score tools/filter_score.cpp)
+target_link_libraries(filter_score PRIVATE fastbreak_core)
+target_compile_options(filter_score PRIVATE -Wall -Wextra)
+
 enable_testing()
 add_executable(test_protocol tests/test_protocol.cpp)
 target_include_directories(test_protocol PRIVATE ${SHARED_DIR})

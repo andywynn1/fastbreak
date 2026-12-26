@@ -18,11 +18,12 @@ std::vector<Detection> filterDetections(const std::vector<Detection>& in,
     return out;
 }
 
-void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg) {
+void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg, cv::Size frame) {
     for (auto& t : tracks) {
         t.role = Role::Player;
         if (t.refShirt) t.role = Role::Ref;
         else if (t.ageS >= cfg.judgeAgeS && t.travel < cfg.minTravel) t.role = Role::Still;
+        else if (t.box.y + t.box.height > cfg.feetCutFrac * frame.height) t.role = Role::Close;
     }
 }
 

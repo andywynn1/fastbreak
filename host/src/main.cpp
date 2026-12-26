@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
         lastCaptureUs = frame.captureUs;
         std::vector<fb::Track> tracks = tracker.update(dets, motion, dt);
         lap(trackTime);
-        fb::assignRoles(tracks, cfg.filter);
+        fb::assignRoles(tracks, cfg.filter, frame.image.size());
         roster.apply(tracks);
         const fb::Target target =
             aimer.update(tracks, frame.image.size(), frame.captureUs, motion);

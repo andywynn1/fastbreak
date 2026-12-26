@@ -31,6 +31,7 @@ enum class Role {
     Player,
     Still,  // has barely moved in a long time: a bystander, or a player at a free throw
     Ref,
+    Close,  // right at the camera with their feet out of the picture: a spectator, coach or sub
 };
 
 struct Track {

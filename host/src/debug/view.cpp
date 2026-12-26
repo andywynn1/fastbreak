@@ -32,7 +32,7 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
         std::string label = t.player > 0 ? "P" + std::to_string(t.player) : std::to_string(t.id);
         if (t.role != Role::Player) {
             color = cv::Scalar(0, 0, 255);
-            label += t.role == Role::Ref ? " ref" : " still";
+            label += t.role == Role::Ref ? " ref" : t.role == Role::Close ? " close" : " still";
         }
         if (t.player > 0) color = cv::Scalar(255, 200, 0);
         if (t.id == info.selectedId) color = cv::Scalar(0, 255, 255);

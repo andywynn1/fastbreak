@@ -20,7 +20,7 @@ struct TrackerConfig {
     float speedWindowS = 0.4f; // speed is measured over this long
     float travelWindowS = 10.f; // seconds of movement history
     float refStripes = 3.f;   // shirts more striped than this belong to a ref...
-    float notRefStripes = 2.f; // ...until they drop below this. Blur hides stripes for a
+    float notRefStripes = 1.f; // ...until they drop below this. Blur hides stripes for a
                                // moment when the camera pans, so do not give up at once.
     int refFrames = 5;       // frames to look at a shirt before deciding
 

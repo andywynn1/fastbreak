@@ -21,54 +21,18 @@
 //
 // Stretches marked "tune" are for trying settings. "check" is for judging the final choice, so
 // do not pick settings by it.
-#include "config.hpp"
-#include "detect/detector.hpp"
-#include "detect/reid.hpp"
-#include "filter/filters.hpp"
-#include "track/camera_motion.hpp"
-#include "track/tracker.hpp"
-
-#include <opencv2/videoio.hpp>
+#include "replay.hpp"
 
 #include <algorithm>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <map>
-#include <random>
-#include <sstream>
 #include <thread>
 
 namespace {
 
-// One missed box can change every ID after it, so a single run is partly luck. Each stretch is
-// replayed this many times with tiny changes, and the numbers are averages.
+using namespace replay;
+
 constexpr int kRuns = 20;
-constexpr int kPrintSize = 512;
-
-struct Stretch {
-    std::string name, video, use;
-    double start = 0, length = 0;
-};
-
-struct FrameData {
-    std::vector<fb::Detection> dets;
-    cv::Matx33d motion = cv::Matx33d::eye();
-};
-
-struct Label {
-    cv::Rect2f box;
-    std::string player;
-};
-
-struct Score {
-    double labels = 0, right = 0, newId = 0, jumps = 0, ids = 0, players = 0, lost = 0;
-    void add(const Score& o) {
-        labels += o.labels; right += o.right; newId += o.newId; jumps += o.jumps;
-        ids += o.ids; players += o.players; lost += o.lost;
-    }
-};
 
 bool applySetting(const std::string& arg, fb::TrackerConfig& c) {
     const size_t eq = arg.find('=');
@@ -96,42 +60,13 @@ bool applySetting(const std::string& arg, fb::TrackerConfig& c) {
     return true;
 }
 
-std::vector<Stretch> readStretches(const std::string& path) {
-    std::vector<Stretch> out;
-    std::ifstream in(path);
-    for (std::string line; std::getline(in, line);) {
-        if (line.empty() || line[0] == '#') continue;
-        Stretch s;
-        std::istringstream ss(line);
-        ss >> s.name >> std::ws;
-        std::string start, length;
-        std::getline(ss, s.video, '|');
-        std::getline(ss, start, '|');
-        std::getline(ss, length, '|');
-        std::getline(ss, s.use);
-        s.start = std::stod(start);
-        s.length = std::stod(length);
-        out.push_back(s);
+struct Score {
+    double labels = 0, right = 0, newId = 0, jumps = 0, ids = 0, players = 0, lost = 0;
+    void add(const Score& o) {
+        labels += o.labels; right += o.right; newId += o.newId; jumps += o.jumps;
+        ids += o.ids; players += o.players; lost += o.lost;
     }
-    return out;
-}
-
-bool loadCache(const std::string& path, std::vector<FrameData>& frames) {
-    std::ifstream in(path);
-    size_t n = 0;
-    while (in >> n) {
-        FrameData f;
-        for (double& v : f.motion.val) in >> v;
-        for (size_t i = 0; i < n; ++i) {
-            fb::Detection d;
-            in >> d.box.x >> d.box.y >> d.box.width >> d.box.height >> d.score;
-            f.dets.push_back(d);
-        }
-        if (!in) return false;
-        frames.push_back(f);
-    }
-    return !frames.empty();
-}
+};
 
 // Best total over all ways to give each player a different ID (or none).
 int bestMatch(const std::vector<std::map<int, int>>& counts) {
@@ -150,108 +85,15 @@ int bestMatch(const std::vector<std::map<int, int>>& counts) {
     return *std::max_element(best.begin(), best.end());
 }
 
-struct Clip {
-    std::vector<FrameData> frames;  // boxes with their shirt colors filled in, and the camera motion
-    std::map<int, std::vector<Label>> labels;
-    float dt = 1.f / 30.f;
-};
-
-Clip load(const Stretch& s, const std::string& data, const fb::Config& cfg) {
-    Clip clip;
-    std::ifstream in(data + "/id_labels/" + s.name + ".txt");
-    int frame;
-    Label l;
-    while (in >> frame >> l.box.x >> l.box.y >> l.box.width >> l.box.height >> l.player)
-        clip.labels[frame].push_back(l);
-
-    cv::VideoCapture video(data + "/" + s.video);
-    const double fps = video.get(cv::CAP_PROP_FPS);
-    video.set(cv::CAP_PROP_POS_MSEC, s.start * 1000);
-    clip.dt = static_cast<float>(1 / fps);
-    const size_t count = static_cast<size_t>(s.length * fps);
-
-    const std::string cachePath = data + "/id_cache/" + s.name + ".txt";
-    const bool cached = loadCache(cachePath, clip.frames) && clip.frames.size() == count;
-    std::unique_ptr<fb::Detector> detector;
-    std::ofstream cache;
-    fb::CameraMotion cameraMotion;
-    if (!cached) {
-        clip.frames.clear();
-        detector = fb::makeDetector("dnn", cfg.modelPath);
-        cache.open(cachePath);
-        cache.precision(12);
-    }
-    // Prints are saved as raw numbers, 512 per box, for the boxes the network looks at.
-    const std::string printPath = data + "/id_cache/" + s.name + ".prints";
-    std::ifstream printsIn;
-    std::ofstream printsOut;
-    fb::ReId reid;
-    if (!cfg.reidPath.empty()) {
-        if (cached) printsIn.open(printPath, std::ios::binary);
-        if (!printsIn.is_open()) {
-            if (!reid.load(cfg.reidPath)) std::exit(1);
-            printsOut.open(printPath + ".part", std::ios::binary);
-        }
-    }
-    cv::Mat image;
-    for (size_t i = 0; i < count && video.read(image); ++i) {
-        if (!cached) {
-            FrameData f;
-            f.dets = fb::filterDetections(detector->detect(image), cfg.filter, image.size());
-            f.motion = cameraMotion.update(image, f.dets);
-            cache << f.dets.size();
-            for (double v : f.motion.val) cache << ' ' << v;
-            cache << '\n';
-            for (const auto& d : f.dets)
-                cache << d.box.x << ' ' << d.box.y << ' ' << d.box.width << ' ' << d.box.height
-                      << ' ' << d.score << '\n';
-            clip.frames.push_back(f);
-        }
-        std::vector<fb::Detection>& dets = clip.frames[i].dets;
-        fb::describeShirts(image, dets);
-        if (cfg.reidPath.empty() || i % cfg.reidEvery != 0) continue;
-        if (printsOut.is_open()) reid.describe(image, dets);
-        for (fb::Detection& d : dets) {
-            char has = !d.print.empty();
-            if (printsOut.is_open()) printsOut.write(&has, 1);
-            else printsIn.read(&has, 1);
-            if (!has) continue;
-            d.print.resize(kPrintSize);
-            char* numbers = reinterpret_cast<char*>(d.print.data());
-            if (printsOut.is_open()) printsOut.write(numbers, kPrintSize * sizeof(float));
-            else printsIn.read(numbers, kPrintSize * sizeof(float));
-        }
-    }
-    if (printsOut.is_open()) {
-        printsOut.close();
-        std::filesystem::rename(printPath + ".part", printPath);
-    }
-    return clip;
-}
-
-// Run 0 uses the boxes as they are. The others move every box by about 1% and drop 2% of them.
 Score score(const Clip& clip, const fb::TrackerConfig& cfg, int runNumber) {
     fb::Tracker tracker(cfg);
-    std::mt19937 random(runNumber);
-    std::normal_distribution<float> shake(0.f, 0.01f);
-    std::uniform_real_distribution<float> chance(0.f, 1.f);
+    Shake shake(runNumber);
     std::map<std::string, std::map<int, int>> counts;  // player -> ID -> sightings
     std::map<std::string, int> lastId;
     std::map<int, std::string> lastPlayer;
     Score score;
     for (size_t i = 0; i < clip.frames.size(); ++i) {
-        std::vector<fb::Detection> dets;
-        for (fb::Detection d : clip.frames[i].dets) {
-            if (runNumber > 0) {
-                if (chance(random) < 0.02f) continue;
-                d.box.x += shake(random) * d.box.width;
-                d.box.y += shake(random) * d.box.height;
-                d.box.width *= 1.f + shake(random);
-                d.box.height *= 1.f + shake(random);
-            }
-            dets.push_back(std::move(d));
-        }
-        const auto& tracks = tracker.update(dets, clip.frames[i].motion, clip.dt);
+        const auto& tracks = tracker.update(shake(clip.frames[i].dets), clip.frames[i].motion, clip.dt);
         const auto found = clip.labels.find(static_cast<int>(i));
         if (found == clip.labels.end()) continue;
         for (const Label& l : found->second) {
@@ -304,7 +146,11 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    const std::vector<Stretch> stretches = readStretches(data + "/id_labels/stretches.txt");
+    std::vector<Stretch> stretches = readStretches(data + "/id_labels/stretches.txt");
+    // Some stretches only have labels for filter_score.
+    stretches.erase(std::remove_if(stretches.begin(), stretches.end(), [&](const Stretch& s) {
+        return !std::filesystem::exists(data + "/id_labels/" + s.name + ".txt");
+    }), stretches.end());
     if (stretches.empty()) {
         std::cerr << "No stretches in " << data << "/id_labels/stretches.txt\n";
         return 1;

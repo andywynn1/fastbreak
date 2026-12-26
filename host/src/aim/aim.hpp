@@ -12,14 +12,14 @@ struct AimConfig {
     float leadS = 0.5f;        // aim where people will be this much later
     float speedWeight = 1.f;   // extra weight for fast people: 1 + this * speed squared
     float maxSpeed = 4.f;      // box heights per second. Faster is a tracking glitch
-    float idleWeight = 0.1f;   // for people who are still, next to 1 for a player
+    float idleWeight = 0.1f;   // for people who are still or right at the camera, next to 1 for a player
     float easeS = 0.5f;    // time constant for easing out a jump
     float forgetS = 1.f;   // with nobody seen for this long, start fresh
 };
 
 // Target x = weighted average of where people will be in leadS. Fast people count much
 // more, so one player on a fast break outweighs a group that stands still. Bystanders
-// count a little, so when everybody stands (a free throw) the aim is still the middle.
+// and people right at the camera count a little, so when everybody stands (a free throw) the aim is still the middle.
 // Refs do not count.
 // Offset = (x - width / 2) / width * hfovDeg. Right is positive.
 Target computeTarget(const std::vector<Track>& tracks, cv::Size frame, TimeUs captureUs,

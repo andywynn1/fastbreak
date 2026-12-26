@@ -17,15 +17,18 @@ struct FilterConfig {
                                  // top. Feet above it are off the court. 0 turns it off.
     float judgeAgeS = 10.f;      // seconds before a track can be called still.
                                  // Players often stand still for a few seconds.
-    float minTravel = 0.5f;      // box heights. Someone who never moved this much is still.
+    float minTravel = 0.3f;      // box heights. Someone who never moved this much is still.
+    float feetCutFrac = 0.985f;  // a box that reaches below this share of the frame height has no
+                                 // feet in the picture: someone right at the camera.
 };
 
 // Drops boxes that are too weak, too small, too big, or have their feet above the floor line.
 std::vector<Detection> filterDetections(const std::vector<Detection>& in,
                                         const FilterConfig& cfg, cv::Size frame);
 
-// Sets Track::role: refs by their striped shirt, and people who have barely moved.
+// Sets Track::role: refs by their striped shirt, people who have barely moved, and people right
+// at the camera. Still and Close people count little toward the aim, unless they run.
 // Nobody is dropped for being far from the group: that is where a fast break is.
-void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg);
+void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg, cv::Size frame);
 
 }  // namespace fb
