@@ -135,21 +135,37 @@ struct FilterConfig {
     float floorLineFrac = 0.f;        // far edge of the court, 0 = off. Only with --floor-line
     float maxHeightFrac = 0.9f;
     float judgeAgeS = 10.f;           // seconds before calling someone still
-    float minTravel = 0.5f;           // box heights
+    float minTravel = 0.3f;           // box heights
+    float feetCutFrac = 0.985f;       // a box reaching below this has no feet in the picture
 };
 
 std::vector<Detection> filterDetections(const std::vector<Detection>& in,
                                         const FilterConfig& cfg, cv::Size frame);
-void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg);
+void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg, cv::Size frame);
 ```
 
 There are two passes. Box filters run before the tracker: box size, feet below the floor line, plus a low score floor of 0.1. The floor line is off by default (`--floor-line`), because the edge of the floor changes height and slope in the picture as the camera pans. A real court boundary can come back once each frame has a camera angle. The 0.5 confidence rule lives in the tracker: a new track only starts from a box scoring 0.5 or higher. Track filters run after it and give each person a role:
 
-- **Ref**: the shirt has vertical stripes (`describeShirts` in the tracker). Refs do not count for the aim. This only works for the usual black and white shirt. On three games it caught refs in every gym, but it misses them for a moment when the picture blurs, and calls a player a ref less than 1% of the time.
-- **Still**: has never moved half their own height in 10 s of tracking. They count a tenth of a player. That way one runner beats any number of bystanders, and when everybody stands, like at a free throw, the aim is still the middle.
+- **Ref**: the shirt has vertical stripes (`describeShirts` in the tracker). Refs do not count for the aim. This only works for the usual black and white shirt. Blur hides the stripes for a moment, so once someone is a ref they stay one until the stripes are nearly gone.
+- **Close**: their feet are below the picture, so they are right at the camera: a coach, a parent or a sub. They count as little as someone who stands still, but a player who runs past still gets the weight of their speed.
+- **Still**: has never moved a third of their own height in 10 s of tracking. They count a tenth of a player. That way one runner beats any number of bystanders, and when everybody stands, like at a free throw, the aim is still the middle.
 - **Player**: everyone else.
 
 Nobody is dropped for being far from the group. That rule existed, but on footage it mostly hit real players, and far from the group is where a fast break is. All numbers are starting values to tune on footage. A court-corner mask can be added here later.
+
+How well this works, measured on Dec 26, 2026 with `tools/filter_score.cpp` on 12 hand-labeled 30 second stretches from four games. "Aim off" compares the aim with where it would be if only the players counted:
+
+| | Before | Now |
+| --- | --- | --- |
+| Stretches kept for judging (5): aim off on average | 1.9 deg | 1.1 deg |
+| Stretches kept for judging: frames over 5 deg off | 14% | 5% |
+| All refs in them that still count | 13% | 7% |
+| Background people in them that count as much as a player | 100% | 13% |
+| Players in them that count only a little | 2% | 4% |
+
+Finding the court automatically was tried on the same stretches and left out. Ignoring every background person perfectly would cut the 5% to about 2%, so there is something to gain, but neither simple way got there. Finding the floor by its color lost up to 43% of the players in a stretch, and bystanders mostly stand on the same floor. Finding straight lines gives 50 to 130 per frame, mixed with other sports' lines, floorboards and walls, with only part of the court in view.
+
+What still gets through: people who stand at the far wall with their feet in the picture, someone walking along the far sideline (there was none in the labeled stretches), and refs in dark, blurry pictures.
 
 ### Tracker
 
@@ -162,7 +178,7 @@ struct TrackerConfig {
     float maxColorDiff = 45.f;        // jersey colors further apart never match
     int   maxMissed = 30;             // frames before a lost track is deleted
     float refStripes = 3.f;           // more striped than this is a ref...
-    float notRefStripes = 2.f;        // ...until it drops below this
+    float notRefStripes = 1.f;        // ...until it drops below this
     int   confirmFrames = 3;          // matches in a row before a track gets an ID
 };
 
@@ -451,6 +467,7 @@ public:
 | From | Event | To |
 | --- | --- | --- |
 | Waiting | `angle` or `target` | Tracking |
+| Waiting | 5 s of `none` | Search |
 | Tracking | `none` | Lost |
 | Lost | `angle` or `target` | Tracking |
 | Lost | 5 s pass | Search |
@@ -458,7 +475,7 @@ public:
 | Any | no message for 0.5 s | Link lost |
 | Link lost | any message | Waiting |
 
-Waiting holds center. After a link loss it eases back to center at `kReturnDps` instead of jumping. Lost holds the last angle. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
+Waiting holds center. After a link loss it eases back to center at `kReturnDps` instead of jumping. If the laptop is connected and still sees nobody after 5 s, at startup or after a link loss, the search starts from there. Lost holds the last angle. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
 
 Search pans back and forth until someone is found, and never gives up. It heads first for the side the players were last on. The ends are 60 degrees each side by default: with the 78 degree camera that shows everything in front of the tripod. `setSearchRange` changes them while running, so limits set by the user can plug in there. The pan eases in and out of every turn by itself, using its own `MotionProfile` with low caps, so it is smooth with stage 2 off.
 

@@ -3,9 +3,11 @@
 #include "app/state_machine.hpp"
 #include "config.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <limits>
 
 static int failures = 0;
@@ -20,6 +22,7 @@ static int checks = 0;
         }                                                               \
     } while (0)
 
+using fb::MotionProfile;
 using fb::State;
 using fb::StateMachine;
 
@@ -52,7 +55,7 @@ static void names() {
     CHECK(std::strcmp(fb::stateName(State::Waiting), "waiting") == 0);
     CHECK(std::strcmp(fb::stateName(State::Tracking), "tracking") == 0);
     CHECK(std::strcmp(fb::stateName(State::Lost), "lost") == 0);
-    CHECK(std::strcmp(fb::stateName(State::Return), "return") == 0);
+    CHECK(std::strcmp(fb::stateName(State::Search), "search") == 0);
     CHECK(std::strcmp(fb::stateName(State::LinkLost), "linklost") == 0);
 }
 
@@ -142,7 +145,18 @@ static void badNumbers() {
     CHECK(sm2.state() == State::Waiting);
 }
 
-static void lostAndReturn() {
+// Brings sm to the start of Search with the goal held at deg.
+static uint32_t startSearch(StateMachine& sm, float deg) {
+    uint32_t now = 0;
+    sm.onTarget(deg, now);
+    now += kStepMs;
+    sm.onNone(now);
+    now = runNone(sm, now, cfg::kLostToSearchMs);
+    CHECK(sm.state() == State::Search);
+    return now;
+}
+
+static void lostThenSearch() {
     StateMachine sm;
     uint32_t now = 0;
     sm.onTarget(30.f, now);
@@ -154,45 +168,139 @@ static void lostAndReturn() {
     CHECK(sm.changed());
     CHECK(near(sm.goalDeg(), 30.f));  // Lost holds the last angle
 
-    // More "none" lines do not restart the 5 s timer.
-    now = runNone(sm, now, cfg::kLostToReturnMs - kStepMs);
+    // More "none" lines do not restart the timer.
+    now = runNone(sm, now, cfg::kLostToSearchMs - kStepMs);
     CHECK(sm.state() == State::Lost);
     CHECK(near(sm.goalDeg(), 30.f));
     now = runNone(sm, now, kStepMs);
-    CHECK(sm.state() == State::Return);
+    CHECK(sm.state() == State::Search);
     CHECK(sm.changed());
 
-    // Return drifts at kReturnDps. Check after 1 s.
-    const float start = sm.goalDeg();
-    now = runNone(sm, now, 1000);
-    CHECK(sm.state() == State::Return);
-    CHECK(near(start - sm.goalDeg(), cfg::kReturnDps));
-
-    // It stops exactly at center and goes to Waiting.
-    const uint32_t needMs = static_cast<uint32_t>(sm.goalDeg() / cfg::kReturnDps * 1000.f) + 50;
-    now = runNone(sm, now, needMs);
-    CHECK(sm.state() == State::Waiting);
-    CHECK(sm.goalDeg() == 0.f);
-    CHECK(sm.changed());
-
-    // "none" in Waiting stays in Waiting.
-    runNone(sm, now, 100);
-    CHECK(sm.state() == State::Waiting);
+    // Keeps searching for as long as nobody shows up. One status, not many.
+    runNone(sm, now, 60000);
+    CHECK(sm.state() == State::Search);
     CHECK(!sm.changed());
 }
 
-static void returnFromNegativeSide() {
+static void searchFromWaiting() {
+    // Startup with the laptop connected and nobody in view.
     StateMachine sm;
-    uint32_t now = 0;
-    sm.onTarget(-10.f, now);
-    sm.onNone(++now);
-    now = runNone(sm, now, cfg::kLostToReturnMs);
-    CHECK(sm.state() == State::Return);
-    now = runNone(sm, now, 250);
-    CHECK(sm.goalDeg() < 0.f && sm.goalDeg() > -10.f);
-    runNone(sm, now, 1000);
+    uint32_t now = runNone(sm, 0, cfg::kLostToSearchMs);
     CHECK(sm.state() == State::Waiting);
     CHECK(sm.goalDeg() == 0.f);
+    now = runNone(sm, now, 1000);
+    CHECK(sm.state() == State::Search);
+    CHECK(sm.goalDeg() > 5.f);
+
+    // USB drops during the search: hold still for as long as it is down.
+    now = run(sm, now, cfg::kLinkTimeoutMs + 20000, 70.f);
+    CHECK(sm.state() == State::LinkLost);
+    CHECK(near(sm.goalDeg(), 70.f));
+
+    // Back, still nobody: center first, a fresh 5 s, then search from rest.
+    now = runNone(sm, now, cfg::kLostToSearchMs - 100);
+    CHECK(sm.state() == State::Waiting);
+    CHECK(sm.goalDeg() == 0.f);
+    now = runNone(sm, now, 200);
+    CHECK(sm.state() == State::Search);
+    CHECK(std::fabs(sm.goalDeg()) < 1.f);
+
+    // Someone shows up while waiting: track right away.
+    StateMachine sm2;
+    now = runNone(sm2, 0, 1000);
+    sm2.onTarget(10.f, now);
+    CHECK(sm2.state() == State::Tracking);
+
+    // No laptop at all: never searches.
+    StateMachine sm3;
+    run(sm3, 0, 20000);
+    CHECK(sm3.state() == State::LinkLost);
+    CHECK(sm3.goalDeg() == 0.f);
+}
+
+struct Sweep {
+    float lo = 1e9f, hi = -1e9f, maxVel = 0.f, maxAcc = 0.f;
+    int turns = 0;
+};
+
+// Records two minutes of searching: ends, speed, acceleration and turns.
+static Sweep recordSearch(StateMachine& sm, uint32_t now) {
+    Sweep s;
+    float pos = sm.goalDeg(), vel = 0.f, dir = 0.f;
+    for (int i = 0; i < 120 * cfg::kLoopHz; ++i) {
+        now = runNone(sm, now, kStepMs);
+        const float v = (sm.goalDeg() - pos) / kDt;
+        s.maxVel = std::fmax(s.maxVel, std::fabs(v));
+        if (i > 0) s.maxAcc = std::fmax(s.maxAcc, std::fabs(v - vel) / kDt);  // may start mid-pan
+        if (std::fabs(v) > 1.f) {
+            if (v * dir < 0.f) ++s.turns;
+            dir = v;
+        }
+        pos = sm.goalDeg();
+        vel = v;
+        // The ends once it is inside the range.
+        if (s.turns > 0) {
+            s.lo = std::fmin(s.lo, pos);
+            s.hi = std::fmax(s.hi, pos);
+        }
+    }
+    return s;
+}
+
+static void searchSweep() {
+    // From the middle, from an end, and from outside the range.
+    for (float start : {0.f, 30.f, cfg::kSearchMaxDeg, -78.f, 80.f}) {
+        StateMachine sm;
+        const uint32_t now = startSearch(sm, start);
+        const Sweep s = recordSearch(sm, now);
+        CHECK(near(s.lo, cfg::kSearchMinDeg) || start < cfg::kSearchMinDeg);
+        CHECK(near(s.hi, cfg::kSearchMaxDeg) || start > cfg::kSearchMaxDeg);
+        CHECK(s.turns >= 15);
+        CHECK(s.maxVel < cfg::kSearchDps * 1.01f);
+        // Float rounding in goal positions adds a little noise here.
+        CHECK(s.maxAcc < cfg::kSearchAccDps2 * 1.1f);
+    }
+}
+
+static void searchStartsTowardPlayers() {
+    // They ran off the left side: look left first, even from right of center.
+    StateMachine sm;
+    sm.onTarget(20.f, 0);
+    sm.onAngle(-30.f, 20.f, 5);
+    const float held = sm.goalDeg();
+    sm.onNone(10);
+    uint32_t now = runNone(sm, 10, cfg::kLostToSearchMs + 1000);
+    CHECK(sm.state() == State::Search);
+    CHECK(sm.goalDeg() < held - 5.f);
+
+    StateMachine sm2;
+    now = startSearch(sm2, 20.f);  // last moved right
+    runNone(sm2, now, 1000);
+    CHECK(sm2.goalDeg() > 25.f);
+}
+
+static void searchRange() {
+    // New ends in the wrong order, one past the limit, set in the middle of a search.
+    StateMachine sm;
+    uint32_t now = startSearch(sm, 10.f);
+    sm.setSearchRange(200.f, -15.f);
+    now = runNone(sm, now, 20000);  // let it get inside the new range
+    Sweep s = recordSearch(sm, now);
+    CHECK(near(s.lo, -15.f));
+    CHECK(near(s.hi, cfg::kLimitDeg));
+    CHECK(s.maxAcc < cfg::kSearchAccDps2 * 1.1f);
+
+    // A bad number keeps the old range.
+    sm.setSearchRange(std::numeric_limits<float>::quiet_NaN(), 5.f);
+    s = recordSearch(sm, now);
+    CHECK(near(s.lo, -15.f));
+
+    // Both ends the same: go there and stay.
+    StateMachine sm2;
+    now = startSearch(sm2, 0.f);
+    sm2.setSearchRange(12.f, 12.f);
+    runNone(sm2, now, 5000);
+    CHECK(near(sm2.goalDeg(), 12.f));
 }
 
 static void reacquire() {
@@ -204,16 +312,131 @@ static void reacquire() {
     CHECK(sm.state() == State::Tracking);
     CHECK(near(sm.goalDeg(), 30.f + cfg::kRelGain * 4.f));
 
-    // Return -> Tracking, from wherever Return had got to.
+    // Search -> Tracking eases over from wherever the pan had got to.
     StateMachine sm2;
-    uint32_t now = 0;
-    sm2.onTarget(40.f, now);
-    sm2.onNone(++now);
-    now = runNone(sm2, now, cfg::kLostToReturnMs + 500);
-    CHECK(sm2.state() == State::Return);
+    uint32_t now = startSearch(sm2, 40.f);
+    now = runNone(sm2, now, 500);
+    const float at = sm2.goalDeg();
     sm2.onTarget(-5.f, now + 1);
     CHECK(sm2.state() == State::Tracking);
+    CHECK(near(sm2.goalDeg(), at));  // no jump
+    sm2.tick(at, kDt, now + kStepMs);
+    CHECK(std::fabs(sm2.goalDeg() - at) < 0.2f);
+    for (int i = 0; i < 2 * cfg::kLoopHz; ++i) {
+        now += kStepMs;
+        sm2.onTarget(-5.f, now);
+        sm2.tick(0.f, kDt, now);
+    }
     CHECK(near(sm2.goalDeg(), -5.f));
+    // Once caught up, tracking is direct again.
+    sm2.onTarget(15.f, now);
+    CHECK(near(sm2.goalDeg(), 15.f));
+
+    // Gone again on the way there: finish the move, then hold.
+    StateMachine sm3;
+    now = startSearch(sm3, 40.f);
+    sm3.onTarget(-5.f, now);
+    sm3.onNone(now);
+    CHECK(sm3.state() == State::Lost);
+    runNone(sm3, now, 3000);
+    CHECK(sm3.state() == State::Lost);
+    CHECK(near(sm3.goalDeg(), -5.f));
+}
+
+// The whole loop on a pretend mount: a laggy servo, a 78 degree camera at 30 fps
+// and a laptop that answers 60 ms late. Above 30 deg/s the picture is too blurry
+// to see anyone, which is harsher than measured on footage. One player stands at playerDeg, or runs.
+// The servo numbers are guesses until the real mount is measured.
+struct SimResult {
+    float foundS = -1.f;
+    float finalError = 0.f;
+    float maxRate = 0.f;       // camera speed from found to settled
+    float maxOvershoot = 0.f;  // how far past the player it swings
+    float searchHi = -1e9f, searchLo = 1e9f;
+};
+
+static SimResult simulate(float playerDeg, float playerDps, bool useProfile, float startDeg) {
+    StateMachine sm;
+    MotionProfile profile;
+    uint32_t now = startSearch(sm, startDeg);
+    profile.reset(startDeg);
+    float yaw = startDeg, rate = 0.f, held = startDeg;
+    struct Msg { uint32_t dueMs; bool seen; float offset; };
+    std::deque<Msg> inFlight;
+    SimResult r;
+    float side = 0.f;
+    for (int i = 0; i < 40 * cfg::kLoopHz; ++i) {
+        now += kStepMs;
+        const float offset = playerDeg - yaw;
+        if (i % (cfg::kLoopHz / 30) == 0) {
+            inFlight.push_back({now + 60, std::fabs(offset) < 37.f && std::fabs(rate) < 30.f, offset});
+        }
+        while (!inFlight.empty() && inFlight.front().dueMs <= now) {
+            const Msg m = inFlight.front();
+            inFlight.pop_front();
+            if (m.seen) sm.onAngle(m.offset, yaw, now);
+            else sm.onNone(now);
+        }
+        sm.tick(yaw, kDt, now);
+
+        float cmd = sm.goalDeg();
+        if (useProfile) {
+            profile.setTarget(cmd);
+            cmd = profile.step(kDt);
+        }
+        if (i % (cfg::kLoopHz / 50) == 0) held = cmd;  // 50 Hz PWM
+        // Springy servo, 0.25 deg deadband, 300 deg/s at most.
+        const float h = kDt / 10.f;
+        for (int k = 0; k < 10; ++k) {
+            float err = held - yaw;
+            if (std::fabs(err) < 0.25f) err = 0.f;
+            rate = std::clamp(rate + (225.f * err - 2.f * 0.6f * 15.f * rate) * h, -300.f, 300.f);
+            yaw += rate * h;
+        }
+
+        if (r.foundS < 0.f) {
+            r.searchHi = std::fmax(r.searchHi, sm.goalDeg());
+            r.searchLo = std::fmin(r.searchLo, sm.goalDeg());
+            if (sm.state() == State::Tracking) {
+                r.foundS = i * kDt;
+                side = playerDeg > yaw ? 1.f : -1.f;
+            }
+        } else {
+            playerDeg = std::clamp(playerDeg + playerDps * kDt, -70.f, 70.f);
+            r.maxRate = std::fmax(r.maxRate, std::fabs(rate));
+            r.maxOvershoot = std::fmax(r.maxOvershoot, side * (yaw - playerDeg));
+        }
+    }
+    CHECK(sm.state() == State::Tracking);
+    r.finalError = std::fabs(playerDeg - yaw);
+    return r;
+}
+
+static void findsPlayersOnMount() {
+    for (bool useProfile : {false, true}) {
+        SimResult worst;
+        for (float start : {-70.f, 0.f, 55.f}) {
+            for (float player : {-75.f, -45.f, 45.f, 75.f}) {
+                if (std::fabs(player - start) < 40.f) continue;  // already in view
+                for (float dps : {0.f, 15.f, -15.f}) {
+                    const SimResult r = simulate(player, dps, useProfile, start);
+                    CHECK(r.foundS >= 0.f && r.foundS < 15.f);
+                    CHECK(r.searchHi <= cfg::kLimitDeg && r.searchLo >= -cfg::kLimitDeg);
+                    CHECK(r.finalError < 3.f);
+                    CHECK(r.maxRate < 100.f);
+                    if (dps == 0.f) CHECK(r.maxOvershoot < 5.f);
+                    worst.foundS = std::fmax(worst.foundS, r.foundS);
+                    worst.finalError = std::fmax(worst.finalError, r.finalError);
+                    worst.maxRate = std::fmax(worst.maxRate, r.maxRate);
+                    if (dps == 0.f) worst.maxOvershoot = std::fmax(worst.maxOvershoot, r.maxOvershoot);
+                }
+            }
+        }
+        std::printf("search on mount, profile %s, worst: found after %.1f s, top speed %.0f deg/s, "
+                    "overshoot %.1f deg, final error %.1f deg\n",
+                    useProfile ? "on" : "off", worst.foundS, worst.maxRate, worst.maxOvershoot,
+                    worst.finalError);
+    }
 }
 
 static void linkTimeout() {
@@ -248,16 +471,23 @@ static void linkTimeoutFromEveryState() {
     run(l, 1, cfg::kLinkTimeoutMs + kStepMs, 10.f);
     CHECK(l.state() == State::LinkLost);
 
-    // Return.
+    // Search. Holds where the camera is and stops panning.
     StateMachine r;
-    uint32_t now = 0;
-    r.onTarget(60.f, now);
-    r.onNone(++now);
-    now = runNone(r, now, cfg::kLostToReturnMs + 100);
-    CHECK(r.state() == State::Return);
-    run(r, now, cfg::kLinkTimeoutMs + kStepMs, 50.f);
+    uint32_t now = startSearch(r, 40.f);
+    now = runNone(r, now, 500);
+    run(r, now, cfg::kLinkTimeoutMs + 3000, 50.f);
     CHECK(r.state() == State::LinkLost);
     CHECK(near(r.goalDeg(), 50.f));
+
+    // While catching up after a search.
+    StateMachine c;
+    now = startSearch(c, 40.f);
+    c.onTarget(-40.f, now);
+    run(c, now, cfg::kLinkTimeoutMs + 3000, 25.f);
+    CHECK(c.state() == State::LinkLost);
+    CHECK(near(c.goalDeg(), 25.f));
+    c.onTarget(-10.f, now + cfg::kLinkTimeoutMs + 3010);
+    CHECK(near(c.goalDeg(), -10.f));
 }
 
 static void linkBack() {
@@ -300,8 +530,8 @@ static void clockWrap() {
     StateMachine sm2;
     sm2.onTarget(10.f, nearEnd);
     sm2.onNone(nearEnd);
-    runNone(sm2, nearEnd, cfg::kLostToReturnMs);
-    CHECK(sm2.state() == State::Return);
+    runNone(sm2, nearEnd, cfg::kLostToSearchMs);
+    CHECK(sm2.state() == State::Search);
 }
 
 static void zeroDt() {
@@ -309,12 +539,12 @@ static void zeroDt() {
     StateMachine sm;
     sm.onTarget(30.f, 0);
     sm.onNone(1);
-    runNone(sm, 1, cfg::kLostToReturnMs);
-    CHECK(sm.state() == State::Return);
+    runNone(sm, 1, cfg::kLostToSearchMs);
+    CHECK(sm.state() == State::Search);
     const float g = sm.goalDeg();
-    sm.onNone(cfg::kLostToReturnMs + 2);
-    sm.tick(0.f, 0.f, cfg::kLostToReturnMs + 2);
-    sm.tick(0.f, -1.f, cfg::kLostToReturnMs + 3);
+    sm.onNone(cfg::kLostToSearchMs + 2);
+    sm.tick(0.f, 0.f, cfg::kLostToSearchMs + 2);
+    sm.tick(0.f, -1.f, cfg::kLostToSearchMs + 3);
     CHECK(near(sm.goalDeg(), g));
 }
 
@@ -325,9 +555,13 @@ int main() {
     absoluteTarget();
     limits();
     badNumbers();
-    lostAndReturn();
-    returnFromNegativeSide();
+    lostThenSearch();
+    searchFromWaiting();
+    searchSweep();
+    searchStartsTowardPlayers();
+    searchRange();
     reacquire();
+    findsPlayersOnMount();
     linkTimeout();
     linkTimeoutFromEveryState();
     linkBack();

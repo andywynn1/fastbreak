@@ -7,6 +7,11 @@
 
 namespace fb {
 
+void MotionProfile::setCaps(float maxVelDps, float maxAccDps2) {
+    maxVel_ = maxVelDps;
+    maxAcc_ = maxAccDps2;
+}
+
 void MotionProfile::setTarget(float deg) {
     if (std::isfinite(deg)) target_ = deg;
 }
@@ -25,10 +30,10 @@ float MotionProfile::step(float dt) {
     // without them the setpoint brakes a tick late and runs past the target.
     const float err = target_ - pos_;
     const float dist = std::fabs(err);
-    const float maxDv = cfg::kMaxAccDps2 * dt;
+    const float maxDv = maxAcc_ * dt;
     const float half = 0.5f * maxDv;
-    float speed = std::sqrt(half * half + 2.f * cfg::kMaxAccDps2 * dist) - half;
-    speed = std::min({speed, cfg::kMaxVelDps, dist / dt});  // dist / dt lands on target
+    float speed = std::sqrt(half * half + 2.f * maxAcc_ * dist) - half;
+    speed = std::min({speed, maxVel_, dist / dt});  // dist / dt lands on target
     const float desired = std::copysign(speed, err);
 
     const float before = vel_;

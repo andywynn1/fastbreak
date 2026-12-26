@@ -23,9 +23,17 @@ constexpr float kRelGain = 0.5f;      // share of each offset applied
 constexpr float kDeadbandDeg = 1.f;   // ignore offsets smaller than this
 
 // State machine timers
-constexpr uint32_t kLostToReturnMs = 5000;
+constexpr uint32_t kLostToSearchMs = 5000;  // hold still this long before searching
 constexpr uint32_t kLinkTimeoutMs = 500;
-constexpr float kReturnDps = 20.f;    // drift speed back to center
+constexpr float kReturnDps = 20.f;    // eases back to center at this speed after a link loss
+
+// Search: pans back and forth when everyone is lost
+constexpr float kSearchMinDeg = -60.f;  // default ends, setSearchRange() changes them
+constexpr float kSearchMaxDeg = 60.f;
+constexpr float kSearchDps = 20.f;      // faster blurs people away, see docs/architecture.md
+constexpr float kSearchAccDps2 = 40.f;  // eases in and out of each turn
+constexpr float kCatchUpDps = 40.f;     // from the search to the players it found
+constexpr float kCatchUpAccDps2 = 80.f;
 
 // Stage 2 motion
 constexpr bool kUseMotionProfile = false;  // stage 1 = false

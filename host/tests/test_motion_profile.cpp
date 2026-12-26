@@ -88,7 +88,7 @@ static void goalReversesMidMove() {
 }
 
 static void followsSlowGoalSmoothly() {
-    // Return state: the goal drifts to center at kReturnDps. The planned speed
+    // After a link loss the goal drifts to center at kReturnDps. The planned speed
     // should match it with no wobble.
     Run r;
     r.p.reset(60.f);
