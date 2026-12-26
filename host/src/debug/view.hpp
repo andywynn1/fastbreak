@@ -15,6 +15,7 @@ struct ViewInfo {
     std::string picoStatus;
     bool floorLine = false;     // floor line turned on
     float floorLineFrac = 0.f;  // 0 = not set
+    int selectedId = 0;         // person the user clicked, 0 = nobody
 };
 
 // Returns a copy of the frame with everything drawn on it.
@@ -26,6 +27,9 @@ struct ViewInput {
     bool quit = false;           // q or Esc
     bool floorChanged = false;   // clicked a new floor line, or cleared it with c
     float floorLineFrac = 0.f;   // the new value
+    bool clicked = false;        // clicked in the picture, floor line off
+    cv::Point2f click;
+    int player = -1;             // pressed 1 to 9, 0 for player 10, or x for 0 = nobody
 };
 
 // Draws and shows the window.

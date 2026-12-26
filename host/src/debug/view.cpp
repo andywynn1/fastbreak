@@ -13,8 +13,8 @@ namespace {
 
 constexpr const char* kWindow = "fastbreak";
 
-void onMouse(int event, int, int y, int, void* clickedY) {
-    if (event == cv::EVENT_LBUTTONDOWN) *static_cast<int*>(clickedY) = y;
+void onMouse(int event, int x, int y, int, void* clicked) {
+    if (event == cv::EVENT_LBUTTONDOWN) *static_cast<cv::Point*>(clicked) = {x, y};
 }
 
 }  // namespace
@@ -23,17 +23,20 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
                       const std::vector<Track>& tracks, const Target& target, const ViewInfo& info) {
     cv::Mat img = frame.image.clone();
 
-    // Raw boxes are thin gray. Players are green with their ID, others red with why.
+    // Raw boxes are thin gray. Players are green with their ID, or P and
+    // their number once the user set it. Others are red with why.
     for (const auto& d : dets) cv::rectangle(img, d.box, {128, 128, 128}, 1);
     for (const auto& t : tracks) {
         if (t.id < 0 || t.missed > 0) continue;  // not confirmed yet, or not seen right now
         cv::Scalar color(0, 255, 0);
-        std::string label = std::to_string(t.id);
+        std::string label = t.player > 0 ? "P" + std::to_string(t.player) : std::to_string(t.id);
         if (t.role != Role::Player) {
             color = cv::Scalar(0, 0, 255);
             label += t.role == Role::Ref ? " ref" : " still";
         }
-        cv::rectangle(img, t.box, color, 2);
+        if (t.player > 0) color = cv::Scalar(255, 200, 0);
+        if (t.id == info.selectedId) color = cv::Scalar(0, 255, 255);
+        cv::rectangle(img, t.box, color, t.id == info.selectedId ? 4 : 2);
         cv::putText(img, label, t.box.tl() + cv::Point2f(0.f, -6.f), cv::FONT_HERSHEY_SIMPLEX, 0.8,
                     color, 2);
         // Arrow to where the person will be in half a second.
@@ -60,6 +63,11 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
         cv::line(img, {tx, 0}, {tx, img.rows}, {0, 255, 255}, 2);  // target x
     }
 
+    if (info.selectedId > 0) {
+        cv::putText(img, "Who is this? 1 to 9, 0 for 10, x to clear", {10, 50},
+                    cv::FONT_HERSHEY_SIMPLEX, 0.6, {0, 255, 255}, 2);
+    }
+
     char text[96];
     std::snprintf(text, sizeof(text), "FPS %.1f  detect %.0f ms  angle %+.1f  pico %s", info.fps,
                   info.detectMs, target.hasPlayers ? target.offsetDeg : 0.f, info.picoStatus.c_str());
@@ -71,11 +79,11 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
 ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
                         const std::vector<Track>& tracks, const Target& target,
                         const ViewInfo& info) {
-    static int clickedY = -1;
+    static cv::Point clicked(-1, -1);
     static bool opened = false;
     if (!opened) {
         cv::namedWindow(kWindow);
-        cv::setMouseCallback(kWindow, onMouse, &clickedY);
+        cv::setMouseCallback(kWindow, onMouse, &clicked);
         opened = true;
     }
 
@@ -86,11 +94,17 @@ ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
     input.quit = key == 'q' || key == 27;
     if (info.floorLine && key == 'c') {
         input.floorChanged = true;
-    } else if (info.floorLine && clickedY > 0 && clickedY < frame.image.rows) {
+    } else if (info.floorLine && clicked.y > 0 && clicked.y < frame.image.rows) {
         input.floorChanged = true;
-        input.floorLineFrac = static_cast<float>(clickedY) / frame.image.rows;
+        input.floorLineFrac = static_cast<float>(clicked.y) / frame.image.rows;
+    } else if (!info.floorLine && clicked.x >= 0) {
+        input.clicked = true;
+        input.click = clicked;
     }
-    clickedY = -1;
+    if (key >= '1' && key <= '9') input.player = key - '0';
+    else if (key == '0') input.player = 10;
+    else if (key == 'x') input.player = 0;
+    clicked = {-1, -1};
     return input;
 }
 

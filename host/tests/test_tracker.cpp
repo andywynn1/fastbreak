@@ -1,6 +1,7 @@
 // Checks the tracker and the camera motion on made-up boxes and images.
 // Run with: ctest --test-dir build --output-on-failure
 #include "track/camera_motion.hpp"
+#include "track/roster.hpp"
 #include "track/tracker.hpp"
 
 #include <opencv2/imgproc.hpp>
@@ -159,6 +160,68 @@ int main() {
             const cv::Point2f q = fb::movePoint(m, p) - p;
             CHECK(std::fabs(q.x + 14) < 1.f && std::fabs(q.y - 6) < 1.f);
         }
+    }
+
+    {   // Player memory. Two players leave, and come back 3 s later as new tracks in swapped
+        // places. The prints say who is who. Without prints they are new people.
+        const auto look = [](float x, int who) {
+            fb::Detection d = person(x);
+            if (who >= 0) {
+                d.print = {0.3f, 0.3f, 0.3f, 0.3f};
+                d.print[who] = 1.f;
+            }
+            return d;
+        };
+        for (const bool prints : {true, false}) {
+            fb::Tracker tr;
+            for (int i = 0; i < 20; ++i) tr.update({look(100, prints ? 0 : -1), look(700, prints ? 1 : -1)});
+            const int a = idAt(tr.tracks(), 100), b = idAt(tr.tracks(), 700);
+            for (int i = 0; i < 60; ++i) tr.update({});
+            CHECK(tr.tracks().empty());
+            for (int i = 0; i < 20; ++i) tr.update({look(100, prints ? 1 : -1), look(700, prints ? 0 : -1)});
+            CHECK((idAt(tr.tracks(), 100) == b) == prints);
+            CHECK((idAt(tr.tracks(), 700) == a) == prints);
+        }
+    }
+    {   // Somebody who looks like a missing player only a bit gets a new ID, and so does one who
+        // looks like two missing players.
+        const auto look = [](float x, std::vector<float> print) {
+            fb::Detection d = person(x);
+            d.print = std::move(print);
+            return d;
+        };
+        fb::Tracker tr;
+        for (int i = 0; i < 20; ++i) tr.update({look(100, {1, 0, 0}), look(700, {0.95f, 0.3f, 0})});
+        for (int i = 0; i < 60; ++i) tr.update({});
+        for (int i = 0; i < 20; ++i) tr.update({look(100, {1, 0.15f, 0}), look(700, {0.3f, 0, 1})});
+        CHECK(idAt(tr.tracks(), 100) > 2);
+        CHECK(idAt(tr.tracks(), 700) > 2);
+    }
+    {   // Naming players. A number is on one ID only, and moves when the player gets a new ID.
+        std::vector<fb::Track> t(3);
+        for (int i = 0; i < 3; ++i) t[i].id = i + 1;
+        fb::Roster roster;
+        roster.assign(1, 7);
+        roster.assign(2, 10);
+        roster.apply(t);
+        CHECK(t[0].player == 7 && t[1].player == 10 && t[2].player == 0);
+        roster.assign(3, 7);   // player 7 was lost and came back as ID 3
+        roster.assign(2, 0);   // clear
+        roster.assign(1, 11);  // not a player number, ignored
+        roster.apply(t);
+        CHECK(t[0].player == 0 && t[1].player == 0 && t[2].player == 7);
+    }
+    {   // A click picks the person in front, and nobody who is not on screen.
+        std::vector<fb::Track> t(3);
+        for (int i = 0; i < 3; ++i) t[i].id = i + 1;
+        t[0].box = {100, 100, 80, 200};
+        t[1].box = {120, 150, 90, 260};
+        t[2].box = {400, 100, 80, 200};
+        t[2].missed = 2;
+        CHECK(fb::idAtPoint(t, {150, 200}) == 2);
+        CHECK(fb::idAtPoint(t, {105, 120}) == 1);
+        CHECK(fb::idAtPoint(t, {440, 200}) == 0);
+        CHECK(fb::idAtPoint(t, {800, 50}) == 0);
     }
 
     std::printf("%d checks, %d failures\n", checks, failures);

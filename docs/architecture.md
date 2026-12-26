@@ -26,7 +26,7 @@ The laptop decides where the camera should point. The Pico decides how to get th
 | Host threads | Capture, infer and track, serial |
 | Firmware | Pico 2, bare-metal C++ on the Pico SDK, USB CDC. Core 0 runs control, core 1 runs USB |
 | Hardware | LSM6DSOX IMU over I2C, MG995 servo, limit of 80 degrees each side |
-| States | Waiting, Tracking, Lost, Return, Link lost |
+| States | Waiting, Tracking, Lost, Search, Link lost |
 | Estimator | Our own 1D yaw Kalman filter: servo command plus gyro z, with gyro bias as a state |
 | Control | Stage 1 moves straight to the target. Stage 2 adds a motion profile and gyro damping. No PID |
 | Messages | Relative `angle x` / `none` first. Both sides are built so an absolute mode can be turned on later |
@@ -184,6 +184,21 @@ This follows ByteTrack. Each track has a small constant-velocity Kalman filter o
 
 Matching starts as greedy IoU, best pair first. A Hungarian matcher can replace it if IDs swap too often.
 
+With `--reid` a second network (`detect/reid.hpp`, YOLO26n re-ID) turns every confident box into a "print", 512 numbers that are close together for the same person. It runs on every third frame. The tracker uses prints in two ways. A box that looks different counts against a match. And lost players are remembered for 60 s with their print and last place, so a new track gets the old ID back if one missing player clearly fits. If two fit about equally well, it gets a new ID. Without prints the tracker works exactly as before.
+
+How well IDs hold up, measured on Dec 26, 2026 with `tools/id_score.cpp` on six hand-labeled 30 second stretches from three games, averages over 20 slightly varied replays:
+
+| | Right ID, tuning stretches | Right ID, checking stretches | Jumps to another player, all six |
+| --- | --- | --- | --- |
+| Without `--reid` | 47% | 60% | 28.6 |
+| With `--reid` | 59% | 62% | 29.1 |
+
+The checking stretches were looked at more than once while choosing the settings, so they are not a clean test anymore. New footage would be. It costs speed: about 17 FPS instead of 27 headless, and 75 ms from camera to angle instead of 52. That is why it is off by default, and the mount does not need it.
+
+Tried and left out: comparing shorts, shoes and sleeve colors, a second try with bigger boxes, a memory based on colors, the detector's own inner features, smaller pictures for the re-ID network, and splitting a track that starts to look like someone else.
+
+The user can also say who is who. `Roster` (`roster.hpp`) keeps which ID is which player, 1 to 10, set by a click and a number key in the debug window. A number is on one ID at a time.
+
 The camera motion comes from `camera_motion.hpp`. It follows background points between frames and fits one homography, leaving out the people. `travel` is measured after removing it, so someone sitting still does not seem to move when the camera pans. Later the pose history from the Pico can replace it.
 
 ### Aim
@@ -310,7 +325,7 @@ The current options stay. New ones:
 | Estimator | `src/est/` | 1D yaw Kalman filter: yaw and gyro bias |
 | Servo | `src/servo/` | 50 Hz PWM. Angle to pulse width, clamps at 80 degrees |
 | Motion | `src/ctrl/` | Stage 2 motion profile and gyro damping |
-| State machine | `src/app/` | Waiting, Tracking, Lost, Return, Link lost |
+| State machine | `src/app/` | Waiting, Tracking, Lost, Search, Link lost |
 | USB link | `src/link/` | Runs on core 1. Reads lines, parses them, passes them to core 0 |
 | Main | `src/main.cpp` | Starts core 1 and runs the control loop on core 0 |
 
@@ -329,8 +344,15 @@ constexpr int   kServoCenterUs = 1500;
 constexpr float kUsPerDeg      = 10.f;    // calibrate on the bench
 constexpr float kRelGain       = 0.5f;    // share of each relative offset applied
 constexpr float kDeadbandDeg   = 1.f;     // ignore offsets smaller than this
-constexpr int   kLostToReturnMs = 5000;
+constexpr int   kLostToSearchMs = 5000;
 constexpr int   kLinkTimeoutMs  = 500;
+constexpr float kReturnDps     = 20.f;    // back to center after a link loss
+constexpr float kSearchMinDeg  = -60.f;   // ends of the search pan
+constexpr float kSearchMaxDeg  = 60.f;
+constexpr float kSearchDps     = 20.f;
+constexpr float kSearchAccDps2 = 40.f;
+constexpr float kCatchUpDps    = 40.f;    // from the search to the players it found
+constexpr float kCatchUpAccDps2 = 80.f;
 constexpr float kMaxVelDps     = 120.f;   // stage 2 motion profile
 constexpr float kMaxAccDps2    = 600.f;
 constexpr float kDampGain      = 0.04f;   // stage 2 gyro damping
@@ -392,6 +414,7 @@ public:
 // src/ctrl/motion_profile.hpp
 class MotionProfile {
 public:
+    void setCaps(float maxVelDps, float maxAccDps2);
     void setTarget(float deg);
     float step(float dt);             // next setpoint, capped by max speed and acceleration
     float velocity() const;           // planned speed right now
@@ -410,14 +433,15 @@ If the camera turns faster than planned, the command backs off. That damps shake
 
 ```cpp
 // src/app/state_machine.hpp
-enum class State { Waiting, Tracking, Lost, Return, LinkLost };
+enum class State { Waiting, Tracking, Lost, Search, LinkLost };
 
 class StateMachine {
 public:
     void onAngle(float offsetDeg, float currentDeg, uint32_t nowMs);  // relative mode
     void onTarget(float yawDeg, uint32_t nowMs);                      // absolute mode
     void onNone(uint32_t nowMs);
-    void tick(float currentDeg, float dt, uint32_t nowMs);  // timers and the drift to center
+    void tick(float currentDeg, float dt, uint32_t nowMs);  // timers, search pan, drift to center
+    void setSearchRange(float aDeg, float bDeg);            // ends of the search pan
     State state() const;
     float goalDeg() const;            // where the camera should head now
     bool changed();                   // true once after each state change
@@ -429,15 +453,26 @@ public:
 | Waiting | `angle` or `target` | Tracking |
 | Tracking | `none` | Lost |
 | Lost | `angle` or `target` | Tracking |
-| Lost | 5 s pass | Return |
-| Return | `angle` or `target` | Tracking |
-| Return | back at center | Waiting |
+| Lost | 5 s pass | Search |
+| Search | `angle` or `target` | Tracking |
 | Any | no message for 0.5 s | Link lost |
 | Link lost | any message | Waiting |
 
-Waiting holds center. After a link loss it eases back to center at the Return speed instead of jumping. Lost holds the last angle. Return drifts to center at a slow speed. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
+Waiting holds center. After a link loss it eases back to center at `kReturnDps` instead of jumping. Lost holds the last angle. Link lost holds still where the camera is. Every goal is clamped to 80 degrees each side, and a bad number is ignored. Every change sends a `status` line.
 
-The state machine uses no Pico SDK headers. `host/tests/test_state_machine.cpp` builds it on the laptop and checks every row of the table.
+Search pans back and forth until someone is found, and never gives up. It heads first for the side the players were last on. The ends are 60 degrees each side by default: with the 78 degree camera that shows everything in front of the tripod. `setSearchRange` changes them while running, so limits set by the user can plug in there. The pan eases in and out of every turn by itself, using its own `MotionProfile` with low caps, so it is smooth with stage 2 off.
+
+When someone is found, the goal eases over to them at up to 40 degrees per second instead of jumping. Once it is there, tracking is direct again. If they vanish on the way, it finishes the move and holds, as in Lost.
+
+The speeds come from a blur test on Dec 26, 2026: 60 frames from each of three games, smeared sideways as if the camera turned during a full 1/30 s exposure, which is the worst case. Share of people the detector still found:
+
+| Pan speed | Game 1 | Game 2 | Game 3 |
+| --- | --- | --- | --- |
+| 20 degrees per second | 92% | 91% | 80% |
+| 40 | 49% | 56% | 29% |
+| 60 | 7% | 17% | 6% |
+
+The state machine uses no Pico SDK headers. `host/tests/test_state_machine.cpp` builds it on the laptop and checks every row of the table. It also runs the search on a simulated servo and camera, with stage 2 off and on.
 
 ### Cores and data flow
 
@@ -464,7 +499,7 @@ USB serial. ASCII text, one message per line, ending in `\n`. A line is at most 
 | `angle <deg>` | Laptop to Pico | Relative | Offset of the players from the image center. Right is positive. The Pico's new goal is its current angle plus `kRelGain` times the offset |
 | `target <deg>` | Laptop to Pico | Absolute | Yaw the camera should point at, 0 is center |
 | `none` | Laptop to Pico | Both | No players seen |
-| `status <state>` | Pico to laptop | Both | `waiting`, `tracking`, `lost`, `return` or `linklost` |
+| `status <state>` | Pico to laptop | Both | `waiting`, `tracking`, `lost`, `search` or `linklost` |
 | `fault imu` | Pico to laptop | Both | The IMU stopped responding |
 | `pose <yaw> <t_us>` | Pico to laptop | Absolute | Estimated yaw in degrees and Pico time in microseconds, sent at 100 Hz |
 

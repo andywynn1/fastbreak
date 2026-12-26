@@ -21,10 +21,12 @@ add_library(fastbreak_core STATIC
   src/capture/capture.cpp
   src/detect/detector.cpp
   src/detect/dnn_detector.cpp
+  src/detect/reid.cpp
   src/filter/filters.cpp
   src/track/box_kalman.cpp
   src/track/camera_motion.cpp
   src/track/tracker.cpp
+  src/track/roster.cpp
   src/aim/aim.cpp
   src/link/serial_port.cpp
   src/link/pose_history.cpp
@@ -52,6 +54,11 @@ add_executable(serial_cli tools/serial_cli.cpp src/link/serial_port.cpp)
 target_include_directories(serial_cli PRIVATE src ${SHARED_DIR})
 target_compile_options(serial_cli PRIVATE -Wall -Wextra)
 
+# Scores the tracker's IDs against hand labels. See tools/id_score.cpp.
+add_executable(id_score tools/id_score.cpp)
+target_link_libraries(id_score PRIVATE fastbreak_core)
+target_compile_options(id_score PRIVATE -Wall -Wextra)
+
 enable_testing()
 add_executable(test_protocol tests/test_protocol.cpp)
 target_include_directories(test_protocol PRIVATE ${SHARED_DIR})
@@ -62,6 +69,7 @@ set(FIRMWARE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/src)
 add_executable(test_state_machine
   tests/test_state_machine.cpp
   ${FIRMWARE_SRC}/app/state_machine.cpp
+  ${FIRMWARE_SRC}/ctrl/motion_profile.cpp
 )
 target_include_directories(test_state_machine PRIVATE ${FIRMWARE_SRC})
 target_compile_options(test_state_machine PRIVATE -Wall -Wextra)

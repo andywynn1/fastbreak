@@ -8,10 +8,12 @@
 #include "core/stage_timer.hpp"
 #include "debug/view.hpp"
 #include "detect/detector.hpp"
+#include "detect/reid.hpp"
 #include "filter/filters.hpp"
 #include "link/link_thread.hpp"
 #include "settings.hpp"
 #include "track/camera_motion.hpp"
+#include "track/roster.hpp"
 #include "track/tracker.hpp"
 
 #include <atomic>
@@ -26,7 +28,7 @@ namespace {
 void printUsage() {
     std::cout << "Usage: fastbreak [--source <camera index | video file>] [--port <serial port>]\n"
                  "                 [--model <onnx>] [--backend dnn|ort] [--mode rel|abs]\n"
-                 "                 [--fov <degrees>] [--floor-line] [--headless]\n";
+                 "                 [--fov <degrees>] [--floor-line] [--headless] [--reid]\n";
 }
 
 bool parseArgs(int argc, char** argv, fb::Config& cfg) {
@@ -50,6 +52,8 @@ bool parseArgs(int argc, char** argv, fb::Config& cfg) {
             cfg.aim.hfovDeg = std::stof(argv[++i]);
         } else if (arg == "--floor-line") {
             cfg.floorLine = true;
+        } else if (arg == "--reid") {
+            cfg.reidPath = "models/yolo26n-reid.onnx";
         } else if (arg == "--headless") {
             cfg.headless = true;
         } else {
@@ -88,8 +92,16 @@ int main(int argc, char** argv) {
     std::unique_ptr<fb::Detector> detector = fb::makeDetector(cfg.backend, cfg.modelPath);
     if (!detector) std::cerr << "No detector loaded. Showing frames only.\n";
 
+    std::unique_ptr<fb::ReId> reid;
+    if (!cfg.reidPath.empty()) {
+        reid = std::make_unique<fb::ReId>();
+        if (!reid->load(cfg.reidPath)) return 1;
+    }
+
     fb::CameraMotion cameraMotion;
     fb::Tracker tracker(cfg.tracker);
+    fb::Roster roster;
+    int selectedId = 0;  // person clicked in the window
     fb::Aimer aimer(cfg.aim);
     fb::LatestValue<fb::Frame> frames;
     fb::LatestValue<fb::Target> targets;
@@ -117,7 +129,7 @@ int main(int argc, char** argv) {
     int framesInWindow = 0;
     double fps = 0.0;
     double detectMs = 0.0;
-    fb::StageTimer waitTime, detectTime, trackTime, aimTime, viewTime, totalTime;
+    fb::StageTimer waitTime, detectTime, reidTime, trackTime, aimTime, viewTime, totalTime;
     fb::TimeUs lastCaptureUs = 0;
     uint64_t firstIndex = 0, lastIndex = 0, handled = 0;
 
@@ -145,6 +157,10 @@ int main(int argc, char** argv) {
             dets = fb::filterDetections(dets, cfg.filter, frame.image.size());
         }
         lap(detectTime);
+        if (reid) {
+            if (handled % cfg.reidEvery == 0) reid->describe(frame.image, dets);
+            lap(reidTime);
+        }
         fb::describeShirts(frame.image, dets);
         const cv::Matx33d motion = cameraMotion.update(frame.image, dets);
         const float dt = handled > 1 ? (frame.captureUs - lastCaptureUs) / 1e6f : 0.05f;
@@ -152,6 +168,7 @@ int main(int argc, char** argv) {
         std::vector<fb::Track> tracks = tracker.update(dets, motion, dt);
         lap(trackTime);
         fb::assignRoles(tracks, cfg.filter);
+        roster.apply(tracks);
         const fb::Target target =
             aimer.update(tracks, frame.image.size(), frame.captureUs, motion);
         targets.put(target);
@@ -177,10 +194,15 @@ int main(int argc, char** argv) {
 
         if (!cfg.headless) {
             fb::ViewInfo info{fps, detectMs, link ? link->picoStatus() : "no port",
-                              cfg.floorLine, cfg.filter.floorLineFrac};
+                              cfg.floorLine, cfg.filter.floorLineFrac, selectedId};
             const fb::ViewInput input = fb::showDebugView(frame, dets, tracks, target, info);
             lap(viewTime);
             if (input.quit) break;
+            if (input.clicked) selectedId = fb::idAtPoint(tracks, input.click);
+            if (input.player >= 0 && selectedId > 0) {
+                roster.assign(selectedId, input.player);
+                selectedId = 0;
+            }
             if (input.floorChanged) {
                 cfg.filter.floorLineFrac = input.floorLineFrac;
                 if (!fb::saveSettings(cfg.settingsPath, {input.floorLineFrac})) {
@@ -197,6 +219,7 @@ int main(int argc, char** argv) {
     std::printf("\n%-18s %8s %8s %8s  (ms)\n", "stage", "typical", "slow 5%", "worst");
     printStage("wait for a turn", waitTime);
     printStage("detect", detectTime);
+    printStage("re-ID", reidTime);
     printStage("track", trackTime);
     printStage("filter and aim", aimTime);
     printStage("debug view", viewTime);

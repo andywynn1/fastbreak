@@ -6,6 +6,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace fb {
 
@@ -53,6 +54,17 @@ cv::Rect partOf(const cv::Rect2f& b, float x, float y, float w, float h, cv::Siz
 
 }  // namespace
 
+float printDiff(const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.empty() || a.size() != b.size()) return 0.f;
+    float dot = 0.f, na = 0.f, nb = 0.f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    return 1.f - dot / std::max(1e-6f, std::sqrt(na * nb));
+}
+
 void describeShirts(const cv::Mat& image, std::vector<Detection>& dets) {
     // One box per CPU core at a time.
     cv::parallel_for_(cv::Range(0, static_cast<int>(dets.size())), [&](const cv::Range& r) {
@@ -66,6 +78,12 @@ void describeShirts(const cv::Mat& image, std::vector<Detection>& dets) {
                 cv::Mat lab;
                 cv::cvtColor(mean, lab, cv::COLOR_BGR2Lab);
                 d.color = lab.at<cv::Vec3b>(0, 0);
+            }
+            d.clear = d.box.x > 3 && d.box.y > 3 && d.box.x + d.box.width < image.cols - 3 &&
+                      d.box.y + d.box.height < image.rows - 3;
+            for (int j = 0; j < static_cast<int>(dets.size()) && d.clear; ++j) {
+                if (j != i && dets[j].score > 0.3f &&
+                    (dets[j].box & d.box).area() > 0.15f * d.box.area()) d.clear = false;
             }
             const cv::Rect torso = partOf(d.box, 0.2f, 0.17f, 0.6f, 0.3f, image.size());
             if (torso.width > 3 && torso.height > 3) d.stripes = stripeScore(image(torso));
@@ -92,7 +110,9 @@ void Tracker::match(const std::vector<Detection>& dets, const std::vector<int>& 
             const bool known = a != cv::Vec3f() && b != cv::Vec3f();
             const float diff = known ? static_cast<float>(cv::norm(a - b)) : 0.f;
             if (diff > cfg_.maxColorDiff) continue;
-            pairs.push_back({v - cfg_.colorWeight * diff, d, t});
+            const float print = printDiff(inner_[t].print, dets[d].print);
+            if (print > cfg_.maxPrintDiff) continue;
+            pairs.push_back({v - cfg_.colorWeight * diff - cfg_.printWeight * print, d, t});
         }
     }
     std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.score > b.score; });
@@ -110,6 +130,15 @@ void Tracker::match(const std::vector<Detection>& dets, const std::vector<int>& 
         if (seen >= cfg_.refFrames) {
             track.refShirt = track.stripes > (track.refShirt ? cfg_.notRefStripes : cfg_.refStripes);
         }
+        // Someone in front would mix their looks in, so learn from clear boxes only.
+        if (dets[p.det].clear && !dets[p.det].print.empty()) {
+            Inner& in = inner_[p.track];
+            const float share = std::max(0.05f, 1.f / ++in.prints);
+            in.print.resize(dets[p.det].print.size());
+            for (size_t i = 0; i < in.print.size(); ++i) {
+                in.print[i] += share * (dets[p.det].print[i] - in.print[i]);
+            }
+        }
         cv::Vec3f& color = inner_[p.track].color;
         color = color == cv::Vec3f() ? dets[p.det].color : 0.9f * color + 0.1f * dets[p.det].color;
     }
@@ -118,6 +147,7 @@ void Tracker::match(const std::vector<Detection>& dets, const std::vector<int>& 
 const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
                                           const cv::Matx33d& motion, float dt) {
     time_ += dt;
+    for (Missing& m : missing_) m.feet = movePoint(motion, m.feet);
     // 1. Undo the camera motion, then predict.
     for (size_t i = 0; i < tracks_.size(); ++i) {
         BoxKalman& filter = inner_[i].filter;
@@ -163,6 +193,10 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
         Inner inner;
         inner.filter.init(dets[d].box);
         inner.color = dets[d].color;
+        if (dets[d].clear && !dets[d].print.empty()) {
+            inner.print = dets[d].print;
+            inner.prints = 1;
+        }
         tracks_.push_back(track);
         inner_.push_back(std::move(inner));
     }
@@ -172,8 +206,14 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
     for (size_t i = 0; i < tracks_.size(); ++i) {
         Track& track = tracks_[i];
         const bool dead = track.id > 0 ? track.missed > cfg_.maxMissed : track.missed > 0;
-        if (dead) continue;
-        if (track.id < 0 && track.age + 1 >= cfg_.confirmFrames) track.id = nextId_++;
+        if (dead) {
+            remember(i);
+            continue;
+        }
+        if (track.id < 0 && track.age + 1 >= cfg_.confirmFrames) {
+            track.id = nextId_++;
+            inner_[i].since = time_;
+        }
 
         if (track.missed == 0) {
             auto& path = inner_[i].path;
@@ -183,6 +223,7 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
                                    track.box.y + track.box.height);
             if (!path.empty()) inner_[i].walked += feet - inner_[i].feet;
             inner_[i].feet = feet;
+            inner_[i].seen = time_;
             auto& times = inner_[i].pathTime;
             path.push_back(inner_[i].walked);
             times.push_back(time_);
@@ -212,7 +253,69 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
     }
     tracks_.resize(keep);
     inner_.resize(keep);
+    recall();
     return tracks_;
+}
+
+void Tracker::remember(size_t i) {
+    const Track& t = tracks_[i];
+    if (cfg_.memoryS <= 0.f || t.id < 0 || inner_[i].prints < cfg_.recallPrints) return;
+    missing_.push_back({t.id, inner_[i].print, inner_[i].feet, inner_[i].seen,
+                        std::max(1.f, t.box.height)});
+}
+
+// Gives new tracks the ID of a missing player, if one clearly fits. Someone who can be seen
+// is never on the list, so two people can not share an ID.
+void Tracker::recall() {
+    missing_.erase(std::remove_if(missing_.begin(), missing_.end(),
+                                  [&](const Missing& m) { return time_ - m.time > cfg_.memoryS; }),
+                   missing_.end());
+    if (cfg_.memoryS <= 0.f) return;
+    for (size_t i = 0; i < tracks_.size(); ++i) {
+        Inner& in = inner_[i];
+        if (tracks_[i].id < 0 || in.settled || tracks_[i].missed > 0) continue;
+        if (in.prints < cfg_.recallPrints) continue;
+        // Players on the list, then tracks that lost their player but are not deleted yet.
+        std::vector<Missing> options = missing_;
+        const size_t deleted = options.size();
+        std::vector<size_t> hidden;
+        for (size_t k = 0; k < tracks_.size(); ++k) {
+            const Track& t = tracks_[k];
+            if (k == i || t.id < 0 || t.missed == 0 || inner_[k].prints < cfg_.recallPrints) continue;
+            options.push_back({t.id, inner_[k].print, inner_[k].feet, inner_[k].seen,
+                               std::max(1.f, t.box.height)});
+            hidden.push_back(k);
+        }
+        int best = -1;
+        float bestCost = 1e9f, second = 1e9f;
+        for (size_t o = 0; o < options.size(); ++o) {
+            const Missing& p = options[o];
+            const float height = std::max(p.height, tracks_[i].box.height);
+            const float away = static_cast<float>(cv::norm(p.feet - in.feet)) / height;
+            const float gone = time_ - p.time;
+            if (away > 1.f + cfg_.recallSpeed * gone) continue;
+            const float cost = printDiff(p.print, in.print);
+            if (cost < bestCost) {
+                second = bestCost;
+                bestCost = cost;
+                best = static_cast<int>(o);
+            } else {
+                second = std::min(second, cost);
+            }
+        }
+        if (time_ - in.since > cfg_.recallS) in.settled = true;
+        if (best < 0 || bestCost > cfg_.recallDiff || second - bestCost < cfg_.recallMargin) continue;
+        tracks_[i].id = options[best].id;
+        in.settled = true;
+        if (static_cast<size_t>(best) < deleted) {
+            missing_.erase(missing_.begin() + best);
+        } else {
+            const size_t k = hidden[best - deleted];
+            tracks_.erase(tracks_.begin() + k);
+            inner_.erase(inner_.begin() + k);
+            if (k < i) --i;
+        }
+    }
 }
 
 }  // namespace fb

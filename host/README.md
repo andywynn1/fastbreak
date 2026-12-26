@@ -18,6 +18,12 @@ Run this once. It needs Python 3.13 and makes its own venv in `tools/.venv`:
 ./tools/export_model.sh      # writes models/yolo26n.onnx
 ```
 
+The re-ID network is only needed for `--reid`. It comes ready to use (9.9 MB, AGPL-3.0 license like the detector):
+
+```bash
+curl -L -o models/yolo26n-reid.onnx https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-reid.onnx
+```
+
 ## Build
 
 From the `host/` folder:
@@ -45,6 +51,8 @@ Once a second it prints the FPS and how many ms each stage takes. When it quits 
 
 Green boxes are players with their ID. Red boxes are refs (ignored) and people who have stood still for 10 s (they count very little). An arrow shows where a moving player will be in half a second. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain middle of the group, to compare.
 
+To name a player, click them in the window, then press `1` to `9`, or `0` for player 10. They turn blue with `P` and their number. If the tracker loses them and gives them a new ID, click and press the same number again. `x` clears a number. Clicking is off while `--floor-line` is on, because clicks set the line then.
+
 Options:
 
 | Option | Meaning |
@@ -57,5 +65,16 @@ Options:
 | `--fov` | Camera horizontal field of view in degrees. Default `78`. |
 | `--floor-line` | Ignore people whose feet are above a line you click (`c` clears it). Saved in `data/settings.yml`. Only for a camera that never moves. Off by default. |
 | `--headless` | Run without a window. |
+| `--reid` | Tell players apart with a second network, so lost players can get their old ID back. Slower: about 17 FPS instead of 27. |
+
+## ID score
+
+```bash
+./build/id_score                  # how well player IDs hold up, takes a few seconds
+./build/id_score --reid           # the same with the re-ID network
+./build/id_score maxMissed=60     # try a tracker setting without building again
+```
+
+It replays six labeled 30 second stretches from three games and prints how often the ID is right, how often a player gets a new ID, and how often an ID jumps to another player. The labels are in `data/id_labels/`, next to the videos and not in Git. The first run takes about two minutes, because it has to run the detector, and so does the first one with `--reid`.
 
 Test videos go in `host/data/` and models go in `host/models/`. Git ignores video and model files.

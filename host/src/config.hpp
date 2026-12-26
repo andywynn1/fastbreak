@@ -16,6 +16,8 @@ struct Config {
     std::string port;                           // Pico serial port, empty = no Pico
     std::string modelPath = "models/yolo26n.onnx";
     std::string backend = "dnn";                // "dnn" or "ort"
+    std::string reidPath;  // --reid turns on the network that tells players apart, empty = off
+    int reidEvery = 3;     // run it on every third frame
     AimMode mode = AimMode::Relative;
     std::string settingsPath = "data/settings.yml";  // floor line, set by clicking the window
     bool floorLine = false;  // --floor-line. Only for a camera that never moves.

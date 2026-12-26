@@ -4,6 +4,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstdint>
+#include <vector>
 
 namespace fb {
 
@@ -22,6 +23,8 @@ struct Detection {
     float score = 0.f;
     cv::Vec3f color{0.f, 0.f, 0.f};  // average jersey color in Lab, all 0 = unknown
     float stripes = 0.f;             // see describeShirts()
+    bool clear = true;               // nobody overlaps the box and the picture edge does not cut it
+    std::vector<float> print{};      // what the re-ID network makes of them, length 1. Empty = not run
 };
 
 enum class Role {
@@ -32,6 +35,7 @@ enum class Role {
 
 struct Track {
     int id = -1;           // -1 until the track is confirmed, then 1, 2, 3...
+    int player = 0;        // 1 to 10 once the user says who it is, see roster.hpp
     cv::Rect2f box;        // smoothed box from the track's Kalman filter
     float score = 0.f;
     int age = 0;           // frames since the track started
