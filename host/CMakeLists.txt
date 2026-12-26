@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio dnn video)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio dnn video features geometry)
 find_package(Threads REQUIRED)
 
 set(SHARED_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
@@ -17,11 +17,13 @@ set(SHARED_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
 # Everything except main(), so tests can link it later.
 add_library(fastbreak_core STATIC
   src/core/clock.cpp
+  src/settings.cpp
   src/capture/capture.cpp
   src/detect/detector.cpp
   src/detect/dnn_detector.cpp
   src/filter/filters.cpp
   src/track/box_kalman.cpp
+  src/track/camera_motion.cpp
   src/track/tracker.cpp
   src/aim/aim.cpp
   src/link/serial_port.cpp
@@ -82,3 +84,15 @@ add_executable(test_motion_profile
 target_include_directories(test_motion_profile PRIVATE ${FIRMWARE_SRC})
 target_compile_options(test_motion_profile PRIVATE -Wall -Wextra)
 add_test(NAME motion_profile COMMAND test_motion_profile)
+
+# Box filters and the saved floor line.
+add_executable(test_filters tests/test_filters.cpp)
+target_link_libraries(test_filters PRIVATE fastbreak_core)
+target_compile_options(test_filters PRIVATE -Wall -Wextra)
+add_test(NAME filters COMMAND test_filters)
+
+# Tracker and camera motion on made-up boxes and images.
+add_executable(test_tracker tests/test_tracker.cpp)
+target_link_libraries(test_tracker PRIVATE fastbreak_core)
+target_compile_options(test_tracker PRIVATE -Wall -Wextra)
+add_test(NAME tracker COMMAND test_tracker)

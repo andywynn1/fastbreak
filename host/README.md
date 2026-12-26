@@ -2,12 +2,20 @@
 
 C++ app that runs on the laptop. It reads the camera, finds the players and sends the target angle to the Pico 2. See `docs/architecture.md` for how the code is split up.
 
-Right now it opens a video file or camera, shows the frames and prints the FPS. Detection and tracking are stubs.
+Right now it opens a video file or camera, finds people with YOLO26n, gives each one an ID, draws them and prints the FPS.
 
 ## Setup (Mac)
 
 ```bash
 brew install cmake opencv pkg-config
+```
+
+## Model
+
+Run this once. It needs Python 3.13 and makes its own venv in `tools/.venv`:
+
+```bash
+./tools/export_model.sh      # writes models/yolo26n.onnx
 ```
 
 ## Build
@@ -17,7 +25,7 @@ From the `host/` folder:
 ```bash
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build --output-on-failure   # parser, state machine and yaw Kalman tests
+ctest --test-dir build --output-on-failure   # all tests
 ```
 
 In VS Code, open the `host/` folder and use the CMake Tools extension to configure and build.
@@ -33,6 +41,8 @@ In VS Code, open the `host/` folder and use the CMake Tools extension to configu
 
 Press `q` or `Esc` to quit.
 
+Green boxes are players with their ID. Red boxes are tracked people the filters ignore, like bystanders. Thin gray boxes are the raw detections. The yellow line is where the camera should aim.
+
 Options:
 
 | Option | Meaning |
@@ -43,6 +53,7 @@ Options:
 | `--backend` | `dnn` (OpenCV DNN, default) or `ort` (ONNX Runtime + CoreML, if installed). |
 | `--mode` | `rel` (relative angles, default) or `abs` (absolute targets). |
 | `--fov` | Camera horizontal field of view in degrees. Default `78`. |
+| `--floor-line` | Ignore people whose feet are above a line you click (`c` clears it). Saved in `data/settings.yml`. Only for a camera that never moves. Off by default. |
 | `--headless` | Run without a window. |
 
-Test videos go in `host/data/` and models go in `host/models/`. Git ignores video and ONNX files.
+Test videos go in `host/data/` and models go in `host/models/`. Git ignores video and model files.

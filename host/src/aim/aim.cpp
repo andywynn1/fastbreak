@@ -10,7 +10,7 @@ Target computeTarget(const std::vector<Track>& tracks, cv::Size frame, TimeUs ca
     float sumX = 0.f;
     int count = 0;
     for (const auto& t : tracks) {
-        if (!t.isPlayer) continue;
+        if (!t.isPlayer || t.id < 0 || t.missed > 0) continue;
         sumX += t.box.x + t.box.width / 2;
         ++count;
     }

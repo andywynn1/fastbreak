@@ -1,5 +1,8 @@
 #include "capture/capture.hpp"
 
+#include <chrono>
+#include <thread>
+
 namespace fb {
 
 namespace {
@@ -19,11 +22,20 @@ bool Capture::open(const std::string& source, int width, int height, int fps) {
         cap_.set(cv::CAP_PROP_FPS, fps);
         return true;
     }
-    return cap_.open(source);
+    if (!cap_.open(source)) return false;
+    const double fileFps = this->fps();
+    filePeriodUs_ = fileFps > 0.0 ? 1e6 / fileFps : 0.0;
+    return true;
 }
 
 bool Capture::read(Frame& out) {
     if (!cap_.read(out.image)) return false;
+    if (filePeriodUs_ > 0.0) {
+        if (nextIndex_ == 0) fileStartUs_ = nowUs();
+        const TimeUs due = fileStartUs_ + static_cast<TimeUs>(nextIndex_ * filePeriodUs_);
+        const TimeUs wait = due - nowUs();
+        if (wait > 0) std::this_thread::sleep_for(std::chrono::microseconds(wait));
+    }
     // Taken after read() returns. The real exposure was a few ms earlier;
     // measure that once and subtract it here.
     out.captureUs = nowUs();

@@ -1,0 +1,8 @@
+# Only for tools/export_model.sh. The C++ app does not use Python.
+# Pinned, because export defaults change between Ultralytics versions.
+onnx==1.24.0
+onnxruntime==1.32.0
+onnxslim==0.1.101
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.4.259

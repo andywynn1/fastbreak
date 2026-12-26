@@ -25,6 +25,8 @@ __pycache__/
 .DS_Store
 
 # Large media and models
+host/data/
 *.mp4
 *.mov
 *.onnx
+*.pt

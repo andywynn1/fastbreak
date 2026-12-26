@@ -11,11 +11,26 @@ namespace fb {
 
 struct ViewInfo {
     double fps = 0.0;
+    double detectMs = 0.0;  // average detector time per frame
     std::string picoStatus;
+    bool floorLine = false;     // floor line turned on
+    float floorLineFrac = 0.f;  // 0 = not set
 };
 
-// Draws on a copy of the frame and shows it. Returns false when q or Esc is pressed.
-bool showDebugView(const Frame& frame, const std::vector<Detection>& dets,
-                   const std::vector<Track>& tracks, const Target& target, const ViewInfo& info);
+// Returns a copy of the frame with everything drawn on it.
+cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
+                      const std::vector<Track>& tracks, const Target& target, const ViewInfo& info);
+
+// What the user did in the window since the last frame.
+struct ViewInput {
+    bool quit = false;           // q or Esc
+    bool floorChanged = false;   // clicked a new floor line, or cleared it with c
+    float floorLineFrac = 0.f;   // the new value
+};
+
+// Draws and shows the window.
+ViewInput showDebugView(const Frame& frame, const std::vector<Detection>& dets,
+                        const std::vector<Track>& tracks, const Target& target,
+                        const ViewInfo& info);
 
 }  // namespace fb

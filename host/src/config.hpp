@@ -17,6 +17,8 @@ struct Config {
     std::string modelPath = "models/yolo26n.onnx";
     std::string backend = "dnn";                // "dnn" or "ort"
     AimMode mode = AimMode::Relative;
+    std::string settingsPath = "data/settings.yml";  // floor line, set by clicking the window
+    bool floorLine = false;  // --floor-line. Only for a camera that never moves.
     bool headless = false;
 
     int width = 640;

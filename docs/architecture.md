@@ -72,7 +72,7 @@ struct Track {
     float score = 0.f;
     int age = 0;                      // frames since the track started
     int missed = 0;                   // frames since it last matched a detection
-    float travelPx = 0.f;             // how far it moved over the recent window
+    float travel = 0.f;               // most it moved within 10 s, in box heights
     bool isPlayer = true;             // set false by the track filters
 };
 
@@ -122,19 +122,22 @@ std::unique_ptr<Detector> makeDetector(const std::string& backend,  // "dnn" or 
 // src/filter/filters.hpp
 struct FilterConfig {
     float minScore = 0.1f;            // floor, so the tracker still sees weak boxes
-    float minHeightFrac = 0.08f;      // box height / frame height
+    float minHeightFrac = 0.13f;      // box height / frame height
+    float floorLineFrac = 0.f;        // far edge of the court, 0 = off. Only with --floor-line
     float maxHeightFrac = 0.9f;
-    float minTravelPx = 15.f;         // over the window below
-    int   travelWindow = 60;          // frames, about 2 s at 30 fps
+    int   judgeAge = 200;             // frames, about 10 s, before calling someone a bystander
+    float minTravel = 0.5f;           // box heights
+    int   minPlayers = 3;             // never filter below this many people
     float outlierSigma = 2.5f;        // distance from group center, in std devs
+    float minGroupFrac = 0.35f;       // never drop anyone closer than this share of the width
 };
 
 std::vector<Detection> filterDetections(const std::vector<Detection>& in,
                                         const FilterConfig& cfg, cv::Size frame);
-void markPlayers(std::vector<Track>& tracks, const FilterConfig& cfg);
+void markPlayers(std::vector<Track>& tracks, const FilterConfig& cfg, cv::Size frame);
 ```
 
-There are two passes. Box filters run before the tracker: box size, plus a low score floor of 0.1. The 0.5 confidence rule lives in the tracker: a new track only starts from a box scoring 0.5 or higher. Track filters run after it: a track that barely moves over the window is marked as not a player, and so is a track far from the group center. A track that is still young is kept until it has enough history to judge. All numbers are starting values to tune on footage. A court-corner mask can be added here later.
+There are two passes. Box filters run before the tracker: box size, feet below the floor line, plus a low score floor of 0.1. The floor line is off by default (`--floor-line`), because the edge of the floor changes height and slope in the picture as the camera pans. A real court boundary can come back once each frame has a camera angle. The 0.5 confidence rule lives in the tracker: a new track only starts from a box scoring 0.5 or higher. Track filters run after it. A person who has never moved half their own height in about 10 s of tracking is marked as not a player, and so is one far to the side of the group. The group center is the median, so one far person cannot pull it. If a third or more of the people stand still, play has probably stopped, so nobody is dropped for standing. All numbers are starting values to tune on footage. A court-corner mask can be added here later.
 
 ### Tracker
 
@@ -144,27 +147,29 @@ struct TrackerConfig {
     float highScore = 0.5f;           // first pass, and the score a new track needs
     float lowScore  = 0.1f;           // second pass picks up weak boxes
     float matchIou  = 0.3f;
+    float maxColorDiff = 45.f;        // jersey colors further apart never match
     int   maxMissed = 30;             // frames before a lost track is deleted
+    int   confirmFrames = 3;          // matches in a row before a track gets an ID
 };
 
 class Tracker {
 public:
     explicit Tracker(TrackerConfig cfg = {});
-    const std::vector<Track>& update(const std::vector<Detection>& dets, TimeUs t);
+    const std::vector<Track>& update(const std::vector<Detection>& dets, const cv::Matx33d& motion);
 };
 ```
 
 This follows ByteTrack. Each track has a small constant-velocity Kalman filter on its box (`box_kalman.hpp`). Every frame:
 
-1. Predict each track forward.
-2. Match high-score boxes to tracks by IoU.
+1. Undo the camera motion, then predict each track forward.
+2. Match high-score boxes to tracks by IoU, minus a bit for a different jersey color.
 3. Match the leftover low-score boxes to the leftover tracks. This keeps a player's ID when they are blurred or half hidden.
 4. Start new tracks from unmatched high-score boxes.
 5. Delete tracks that have missed too many frames.
 
 Matching starts as greedy IoU, best pair first. A Hungarian matcher can replace it if IDs swap too often.
 
-Later, gyro motion correction plugs in at step 1. Before predicting, every track gets shifted by how far the camera turned since the last frame, using the pose history from the Pico.
+The camera motion comes from `camera_motion.hpp`. It follows background points between frames and fits one homography, leaving out the people. `travel` is measured after removing it, so someone sitting still does not seem to move when the camera pans. Later the pose history from the Pico can replace it.
 
 ### Aim
 
