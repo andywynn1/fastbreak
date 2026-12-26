@@ -98,6 +98,48 @@ int main() {
         for (const auto& t : tr.tracks()) CHECK(t.missed == 0);
         CHECK(tr.tracks().size() == 2);
     }
+    {   // Speed: 20 px a frame at 20 fps with a 200 px tall box is 2 heights per second.
+        // The camera pans along, so the box itself does not move in the picture.
+        fb::Tracker tr;
+        for (int i = 0; i < 30; ++i) tr.update({person(500)}, shift(i ? -20 : 0), 0.05f);
+        CHECK(std::fabs(tr.tracks()[0].speedX - 2.f) < 0.1f);
+    }
+    {   // A ref is spotted within 5 frames and stays a ref through a short blur. A track that
+        // stops showing stripes, like after an ID switch, stops being one.
+        fb::Tracker tr;
+        fb::Detection ref = person(100), blurred = person(100);
+        ref.stripes = 5.f;
+        for (int i = 0; i < 4; ++i) tr.update({ref});
+        CHECK(!tr.tracks()[0].refShirt);
+        tr.update({ref});
+        CHECK(tr.tracks()[0].refShirt);
+        for (int i = 0; i < 6; ++i) tr.update({blurred});
+        CHECK(tr.tracks()[0].refShirt);
+        for (int i = 0; i < 10; ++i) tr.update({blurred});
+        CHECK(!tr.tracks()[0].refShirt);
+    }
+    {   // One striped-looking frame does not make a player a ref.
+        fb::Tracker tr;
+        fb::Detection glitch = person(100);
+        glitch.stripes = 8.f;
+        tr.update({glitch});
+        for (int i = 0; i < 10; ++i) {
+            tr.update({person(100)});
+            CHECK(!tr.tracks()[0].refShirt);
+        }
+    }
+    {   // Ref shirt against plain, numbered and sideways striped shirts.
+        cv::Mat img(400, 1000, CV_8UC3, cv::Scalar(120, 120, 120));
+        std::vector<fb::Detection> d;
+        for (int i = 0; i < 4; ++i) d.push_back(person(50.f + 200.f * i, 100));
+        for (int i = 0; i < 4; ++i) cv::rectangle(img, cv::Rect(d[i].box), {240, 240, 240}, cv::FILLED);
+        for (int x = 0; x < 80; x += 12) cv::rectangle(img, {50 + x, 100, 6, 200}, {20, 20, 20}, cv::FILLED);
+        cv::putText(img, "10", {265, 185}, cv::FONT_HERSHEY_SIMPLEX, 1.2, {20, 20, 20}, 5);
+        for (int y = 0; y < 200; y += 12) cv::rectangle(img, {650, 100 + y, 80, 6}, {20, 20, 20}, cv::FILLED);
+        fb::describeShirts(img, d);
+        CHECK(d[0].stripes > 4.f);
+        CHECK(d[1].stripes < 2.5f && d[2].stripes < 2.5f && d[3].stripes < 2.5f);
+    }
     {   // Camera motion from images: a textured wall moves 14 px left and 6 px down.
         cv::Mat noise(90, 160, CV_8UC3), wall;
         cv::RNG rng(1);

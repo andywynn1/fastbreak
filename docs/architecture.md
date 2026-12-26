@@ -21,8 +21,8 @@ The laptop decides where the camera should point. The Pico decides how to get th
 | Capture | Generic webcam, 640 x 480 at 30 fps |
 | Detector | YOLO26n ONNX through OpenCV DNN first. ONNX Runtime with CoreML is a drop-in swap if we run under 15 fps |
 | Tracker | Our own ByteTrack-style tracker |
-| Filters | Confidence 0.5, box size, per-track movement over time, group-center outlier drop |
-| Target | Average of the tracked player box centers |
+| Filters | Confidence 0.5, box size, per-track movement over time, striped ref shirts |
+| Target | Weighted average of where players will be in half a second. Fast players count more |
 | Host threads | Capture, infer and track, serial |
 | Firmware | Pico 2, bare-metal C++ on the Pico SDK, USB CDC. Core 0 runs control, core 1 runs USB |
 | Hardware | LSM6DSOX IMU over I2C, MG995 servo, limit of 80 degrees each side |
@@ -64,16 +64,24 @@ struct Frame {
 struct Detection {
     cv::Rect2f box;                   // pixels, in the original frame
     float score = 0.f;
+    cv::Vec3f color;                  // average jersey color
+    float stripes = 0.f;              // how striped the shirt is
 };
+
+enum class Role { Player, Still, Ref };
 
 struct Track {
     int id = -1;
     cv::Rect2f box;                   // smoothed box from the track's Kalman filter
     float score = 0.f;
     int age = 0;                      // frames since the track started
+    float ageS = 0.f;                 // the same in seconds
     int missed = 0;                   // frames since it last matched a detection
     float travel = 0.f;               // most it moved within 10 s, in box heights
-    bool isPlayer = true;             // set false by the track filters
+    float speedX = 0.f;               // sideways, box heights per second, camera motion removed
+    float stripes = 0.f;              // average over the track
+    bool refShirt = false;            // decided from stripes
+    Role role = Role::Player;         // set by the track filters
 };
 
 struct Target {
@@ -126,19 +134,22 @@ struct FilterConfig {
     float minHeightFrac = 0.13f;      // box height / frame height
     float floorLineFrac = 0.f;        // far edge of the court, 0 = off. Only with --floor-line
     float maxHeightFrac = 0.9f;
-    int   judgeAge = 200;             // frames, about 10 s, before calling someone a bystander
+    float judgeAgeS = 10.f;           // seconds before calling someone still
     float minTravel = 0.5f;           // box heights
-    int   minPlayers = 3;             // never filter below this many people
-    float outlierSigma = 2.5f;        // distance from group center, in std devs
-    float minGroupFrac = 0.35f;       // never drop anyone closer than this share of the width
 };
 
 std::vector<Detection> filterDetections(const std::vector<Detection>& in,
                                         const FilterConfig& cfg, cv::Size frame);
-void markPlayers(std::vector<Track>& tracks, const FilterConfig& cfg, cv::Size frame);
+void assignRoles(std::vector<Track>& tracks, const FilterConfig& cfg);
 ```
 
-There are two passes. Box filters run before the tracker: box size, feet below the floor line, plus a low score floor of 0.1. The floor line is off by default (`--floor-line`), because the edge of the floor changes height and slope in the picture as the camera pans. A real court boundary can come back once each frame has a camera angle. The 0.5 confidence rule lives in the tracker: a new track only starts from a box scoring 0.5 or higher. Track filters run after it. A person who has never moved half their own height in about 10 s of tracking is marked as not a player, and so is one far to the side of the group. The group center is the median, so one far person cannot pull it. If a third or more of the people stand still, play has probably stopped, so nobody is dropped for standing. All numbers are starting values to tune on footage. A court-corner mask can be added here later.
+There are two passes. Box filters run before the tracker: box size, feet below the floor line, plus a low score floor of 0.1. The floor line is off by default (`--floor-line`), because the edge of the floor changes height and slope in the picture as the camera pans. A real court boundary can come back once each frame has a camera angle. The 0.5 confidence rule lives in the tracker: a new track only starts from a box scoring 0.5 or higher. Track filters run after it and give each person a role:
+
+- **Ref**: the shirt has vertical stripes (`describeShirts` in the tracker). Refs do not count for the aim. This only works for the usual black and white shirt. On three games it caught refs in every gym, but it misses them for a moment when the picture blurs, and calls a player a ref less than 1% of the time.
+- **Still**: has never moved half their own height in 10 s of tracking. They count a tenth of a player. That way one runner beats any number of bystanders, and when everybody stands, like at a free throw, the aim is still the middle.
+- **Player**: everyone else.
+
+Nobody is dropped for being far from the group. That rule existed, but on footage it mostly hit real players, and far from the group is where a fast break is. All numbers are starting values to tune on footage. A court-corner mask can be added here later.
 
 ### Tracker
 
@@ -150,13 +161,16 @@ struct TrackerConfig {
     float matchIou  = 0.3f;
     float maxColorDiff = 45.f;        // jersey colors further apart never match
     int   maxMissed = 30;             // frames before a lost track is deleted
+    float refStripes = 3.f;           // more striped than this is a ref...
+    float notRefStripes = 2.f;        // ...until it drops below this
     int   confirmFrames = 3;          // matches in a row before a track gets an ID
 };
 
 class Tracker {
 public:
     explicit Tracker(TrackerConfig cfg = {});
-    const std::vector<Track>& update(const std::vector<Detection>& dets, const cv::Matx33d& motion);
+    const std::vector<Track>& update(const std::vector<Detection>& dets, const cv::Matx33d& motion,
+                                     float dt);
 };
 ```
 
@@ -178,13 +192,27 @@ The camera motion comes from `camera_motion.hpp`. It follows background points b
 // src/aim/aim.hpp
 struct AimConfig {
     float hfovDeg = 78.f;             // replace with the measured FOV
+    float leadS = 0.5f;               // aim where people will be this much later
+    float speedWeight = 1.f;          // extra weight for fast people
+    float maxSpeed = 4.f;             // box heights per second. Faster is a tracking glitch
+    float idleWeight = 0.1f;          // for people who are still, next to 1 for a player
 };
 
 Target computeTarget(const std::vector<Track>& tracks, cv::Size frame,
                      TimeUs captureUs, const AimConfig& cfg);
 ```
 
-Target x is the average of the box centers of tracks marked as players. The offset is `(xPx - width / 2) / width * hfovDeg`. `Aimer` then steadies it: when someone joins or leaves the average, the jump is eased out over about a second. When the same people stay in, their movement passes straight through, so the aim does not lag. The camera motion is removed first. A more exact version with `atan` and the focal length can replace it later. If no players are left, `hasPlayers` is false and the link sends `none`.
+Target x is a weighted average of where each person will be in half a second. The weight is `1 + speed²`, with speed in box heights per second: about 1 when walking, 3 or more in a sprint. So when a group stands still and one player breaks away, that player pulls the aim over. The plain middle of the group would stay with the group.
+
+Checked on Dec 26, 2026 on 42 stretches of 40 s from three games in different gyms. "Runners kept" is how often someone moving faster than 2 heights per second is still inside the shot half a second later, if the camera points at the aim. "Miss" is the distance to where the person filming pointed one second later, during big pans, as a share of the picture width.
+
+| Game | Runners kept, plain average | Runners kept, now | Miss, plain average | Miss, now |
+| --- | --- | --- | --- | --- |
+| 1 | 81% | 98% | 0.40 | 0.24 |
+| 2 | 80% | 97% | 0.43 | 0.30 |
+| 3 | 86% | 96% | 0.32 | 0.17 |
+
+The price is an aim that moves about 35 to 50% more from frame to frame, which the motion profile on the Pico has to smooth. The offset is `(xPx - width / 2) / width * hfovDeg`. `Aimer` then steadies it: when someone joins or leaves the average or changes role, the jump is eased out over about a second. When the same people stay in, their movement passes straight through, so the aim does not lag. The camera motion is removed first. A more exact version with `atan` and the focal length can replace it later. If no players are left, `hasPlayers` is false and the link sends `none`.
 
 ### Link
 
@@ -215,7 +243,7 @@ Message parsing and formatting live in `shared/protocol.hpp`, which the firmware
 capture thread          main thread                              serial thread
 --------------          -----------                              -------------
 Capture::read  ──>  [latest frame]  ──>  detect -> filter        [latest target] ──> writeLine
-                    (old frame is       -> track -> mark players      ^               readLine ──> status, fault,
+                    (old frame is       -> track -> set roles         ^               readLine ──> status, fault,
                      overwritten)       -> computeTarget  ───────────┘                            pose -> PoseHistory
                                         -> debug view
 ```

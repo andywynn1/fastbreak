@@ -43,7 +43,7 @@ Press `q` or `Esc` to quit.
 
 Once a second it prints the FPS and how many ms each stage takes. When it quits it prints a summary for the whole run. "Camera to angle" is how old a frame is when its angle is ready. The debug window costs about 16 ms a frame, so use `--headless` when the mount is running for real.
 
-Green boxes are players with their ID. Red boxes are tracked people the filters ignore, like bystanders. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain average before smoothing.
+Green boxes are players with their ID. Red boxes are refs (ignored) and people who have stood still for 10 s (they count very little). An arrow shows where a moving player will be in half a second. Thin gray boxes are the raw detections. The yellow line is where the camera should aim. The thin dark line is the plain middle of the group, to compare.
 
 Options:
 

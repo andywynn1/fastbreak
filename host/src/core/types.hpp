@@ -21,6 +21,13 @@ struct Detection {
     cv::Rect2f box;  // pixels, in the original frame
     float score = 0.f;
     cv::Vec3f color{0.f, 0.f, 0.f};  // average jersey color in Lab, all 0 = unknown
+    float stripes = 0.f;             // see describeShirts()
+};
+
+enum class Role {
+    Player,
+    Still,  // has barely moved in a long time: a bystander, or a player at a free throw
+    Ref,
 };
 
 struct Track {
@@ -28,15 +35,20 @@ struct Track {
     cv::Rect2f box;        // smoothed box from the track's Kalman filter
     float score = 0.f;
     int age = 0;           // frames since the track started
+    float ageS = 0.f;      // the same in seconds
     int missed = 0;        // frames since it last matched a detection
     float travel = 0.f;    // most it ever moved within 10 s, in box heights, camera motion removed
-    bool isPlayer = true;  // set false by the track filters
+    float speedX = 0.f;    // sideways speed in box heights per second, camera motion removed.
+                           // Right is positive. Walking is about 1, a sprint 3 or more
+    float stripes = 0.f;   // how much the shirt looks like a ref's, see describeShirts()
+    bool refShirt = false; // the tracker's decision from stripes
+    Role role = Role::Player;  // set by the track filters
 };
 
 struct Target {
     bool hasPlayers = false;
-    float xPx = 0.f;        // where to aim, steadied
-    float averageXPx = 0.f; // plain average of player box centers
+    float xPx = 0.f;        // where to aim
+    float averageXPx = 0.f; // plain average, only to compare in the debug view
     float offsetDeg = 0.f;  // right is positive
     TimeUs captureUs = 0;   // capture time of the frame it came from
 };

@@ -46,34 +46,29 @@ int main() {
     cfg.floorLineFrac = 0.f;                // line off
     CHECK(kept(0.25f, 0.3f, 0.9f, cfg));
 
-    // Track filters. x is the center, on the 1000 px wide frame.
-    auto track = [](float x, int age, float travel) {
+    // Roles. x is the center, on the 1000 px wide frame.
+    auto track = [](float x, float ageS, float travel, float speedX = 0.f, bool refShirt = false) {
         fb::Track t;
         t.id = 1;
         t.box = cv::Rect2f(x - 40.f, 300.f, 80.f, 200.f);
-        t.age = age;
+        t.ageS = ageS;
         t.travel = travel;
+        t.speedX = speedX;
+        t.refShirt = refShirt;
         return t;
     };
-    auto marks = [](std::vector<fb::Track> tracks) {
-        fb::markPlayers(tracks, {}, kFrame);
+    auto roles = [](std::vector<fb::Track> tracks) {
+        fb::assignRoles(tracks, {});
         std::string s;
-        for (const auto& t : tracks) s += t.isPlayer ? 'P' : '-';
+        for (const auto& t : tracks) s += "PSR"[static_cast<int>(t.role)];
         return s;
     };
-    CHECK(marks({track(400, 500, 2), track(500, 500, 2), track(600, 500, 2),
-                 track(550, 500, 0.2f)}) == "PPP-");  // bystander
-    CHECK(marks({track(400, 500, 2), track(500, 500, 2), track(600, 500, 2),
-                 track(550, 100, 0.2f)}) == "PPPP");  // too soon to tell
-    CHECK(marks({track(400, 500, 0.2f), track(500, 500, 0.2f), track(600, 500, 0.2f),
-                 track(550, 500, 2)}) == "PPPP");     // everyone stands: keep all
-    CHECK(marks({track(400, 500, 0.2f), track(500, 500, 0.2f), track(600, 500, 2),
-                 track(550, 500, 2), track(450, 500, 2)}) == "PPPPP");  // free throw
-    CHECK(marks({track(100, 500, 2), track(150, 500, 2), track(200, 500, 2), track(250, 500, 2),
-                 track(950, 500, 2)}) == "PPPP-");    // far from the group
-    CHECK(marks({track(50, 500, 2), track(300, 500, 2), track(500, 500, 2), track(700, 500, 2),
-                 track(950, 500, 2)}) == "PPPPP");    // spread out, nobody is an outlier
-    CHECK(marks({}).empty());
+    CHECK(roles({track(400, 25, 2), track(550, 25, 0.2f)}) == "PS");  // bystander
+    CHECK(roles({track(400, 25, 2), track(550, 5, 0.2f)}) == "PP");  // too soon to tell
+    CHECK(roles({track(400, 25, 2), track(550, 25, 2, 0, true)}) == "PR");
+    CHECK(roles({track(100, 25, 2), track(150, 25, 2), track(200, 25, 2), track(250, 25, 2),
+                 track(950, 25, 2, 2.5f)}) == "PPPPP");  // far from the group: a fast break
+    CHECK(roles({}).empty());
 
     // Saved settings.
     namespace fs = std::filesystem;

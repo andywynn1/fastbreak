@@ -2,6 +2,7 @@
 
 #include "track/camera_motion.hpp"
 
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -14,21 +15,62 @@ float iou(const cv::Rect2f& a, const cv::Rect2f& b) {
     return uni > 0.f ? inter / uni : 0.f;
 }
 
-void addJerseyColors(const cv::Mat& image, std::vector<Detection>& dets) {
-    const cv::Rect frame(0, 0, image.cols, image.rows);
-    for (auto& d : dets) {
-        // The middle of the chest, to stay clear of arms and background.
-        const cv::Rect chest = cv::Rect(cv::Rect2f(d.box.x + 0.3f * d.box.width,
-                                                   d.box.y + 0.2f * d.box.height,
-                                                   0.4f * d.box.width, 0.25f * d.box.height)) &
-                               frame;
-        if (chest.area() == 0) continue;
-        cv::Mat lab;
-        cv::cvtColor(image(chest), lab, cv::COLOR_BGR2Lab);
-        const cv::Scalar m = cv::mean(lab);
-        d.color = cv::Vec3f(static_cast<float>(m[0]), static_cast<float>(m[1]),
-                            static_cast<float>(m[2]));
+namespace {
+
+// Average number of light/dark changes along the rows of a small image.
+float changesPerRow(const cv::Mat& contrast) {
+    constexpr float kMinContrast = 12.f;
+    int changes = 0, rows = 0;
+    for (int y = 6; y < contrast.rows - 6; y += 2, ++rows) {
+        const float* p = contrast.ptr<float>(y);
+        int last = 0;
+        for (int x = 4; x < contrast.cols - 4; ++x) {
+            const int now = p[x] > kMinContrast ? 1 : p[x] < -kMinContrast ? -1 : 0;
+            if (now == 0 || now == last) continue;
+            if (last != 0) ++changes;
+            last = now;
+        }
     }
+    return static_cast<float>(changes) / rows;
+}
+
+float stripeScore(const cv::Mat& torso) {
+    cv::Mat small, gray, local;
+    cv::resize(torso, small, cv::Size(48, 48), 0, 0, cv::INTER_AREA);
+    cv::cvtColor(small, gray, cv::COLOR_BGR2GRAY);
+    gray.convertTo(gray, CV_32F);
+    cv::GaussianBlur(gray, gray, cv::Size(3, 3), 0);
+    cv::blur(gray, local, cv::Size(17, 17));
+    const cv::Mat contrast = gray - local;
+    return changesPerRow(contrast) - changesPerRow(contrast.t());
+}
+
+// Part of a box, given as shares of its size, cut to the frame.
+cv::Rect partOf(const cv::Rect2f& b, float x, float y, float w, float h, cv::Size frame) {
+    return cv::Rect(cv::Rect2f(b.x + x * b.width, b.y + y * b.height, w * b.width, h * b.height)) &
+           cv::Rect(cv::Point(), frame);
+}
+
+}  // namespace
+
+void describeShirts(const cv::Mat& image, std::vector<Detection>& dets) {
+    // One box per CPU core at a time.
+    cv::parallel_for_(cv::Range(0, static_cast<int>(dets.size())), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+            Detection& d = dets[i];
+            // The middle of the chest, to stay clear of arms and background.
+            const cv::Rect chest = partOf(d.box, 0.3f, 0.2f, 0.4f, 0.25f, image.size());
+            if (chest.area() > 0) {
+                // Average first, then convert that one color. Much faster on big boxes.
+                const cv::Mat mean(1, 1, CV_8UC3, cv::mean(image(chest)));
+                cv::Mat lab;
+                cv::cvtColor(mean, lab, cv::COLOR_BGR2Lab);
+                d.color = lab.at<cv::Vec3b>(0, 0);
+            }
+            const cv::Rect torso = partOf(d.box, 0.2f, 0.17f, 0.6f, 0.3f, image.size());
+            if (torso.width > 3 && torso.height > 3) d.stripes = stripeScore(image(torso));
+        }
+    });
 }
 
 Tracker::Tracker(TrackerConfig cfg) : cfg_(cfg) {}
@@ -62,13 +104,20 @@ void Tracker::match(const std::vector<Detection>& dets, const std::vector<int>& 
         track.box = inner_[p.track].filter.correct(dets[p.det].box);
         track.score = dets[p.det].score;
         track.missed = 0;
+        // Plain average at first, then a slow one.
+        const int seen = ++inner_[p.track].shirtsSeen;
+        track.stripes += (dets[p.det].stripes - track.stripes) * std::max(0.1f, 1.f / seen);
+        if (seen >= cfg_.refFrames) {
+            track.refShirt = track.stripes > (track.refShirt ? cfg_.notRefStripes : cfg_.refStripes);
+        }
         cv::Vec3f& color = inner_[p.track].color;
         color = color == cv::Vec3f() ? dets[p.det].color : 0.9f * color + 0.1f * dets[p.det].color;
     }
 }
 
 const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
-                                          const cv::Matx33d& motion) {
+                                          const cv::Matx33d& motion, float dt) {
+    time_ += dt;
     // 1. Undo the camera motion, then predict.
     for (size_t i = 0; i < tracks_.size(); ++i) {
         BoxKalman& filter = inner_[i].filter;
@@ -78,6 +127,7 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
         if (tracks_[i].missed > 0) filter.freezeSize();
         tracks_[i].box = filter.predict();
         ++tracks_[i].age;
+        tracks_[i].ageS += dt;
         ++tracks_[i].missed;  // set back to 0 on a match
     }
 
@@ -109,6 +159,7 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
         Track track;
         track.box = dets[d].box;
         track.score = dets[d].score;
+        track.stripes = dets[d].stripes;
         Inner inner;
         inner.filter.init(dets[d].box);
         inner.color = dets[d].color;
@@ -132,8 +183,18 @@ const std::vector<Track>& Tracker::update(const std::vector<Detection>& dets,
                                    track.box.y + track.box.height);
             if (!path.empty()) inner_[i].walked += feet - inner_[i].feet;
             inner_[i].feet = feet;
+            auto& times = inner_[i].pathTime;
             path.push_back(inner_[i].walked);
-            if (static_cast<int>(path.size()) > cfg_.travelWindow) path.pop_front();
+            times.push_back(time_);
+            while (time_ - times.front() > cfg_.travelWindowS) {
+                path.pop_front();
+                times.pop_front();
+            }
+            // Speed: how far since about speedWindowS ago. A new track starts at 0 and builds up.
+            size_t k = times.size() - 1;
+            while (k > 0 && time_ - times[k] < cfg_.speedWindowS) --k;
+            const float span = std::max(cfg_.speedWindowS, time_ - times[k]);
+            track.speedX = (path.back().x - path[k].x) / span / std::max(1.f, track.box.height);
             cv::Point2f lo = path.front(), hi = path.front();
             for (const auto& p : path) {
                 lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};

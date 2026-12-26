@@ -3,7 +3,9 @@
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <cmath>
 #include <cstdio>
+#include <string>
 
 namespace fb {
 
@@ -21,14 +23,25 @@ cv::Mat drawDebugView(const Frame& frame, const std::vector<Detection>& dets,
                       const std::vector<Track>& tracks, const Target& target, const ViewInfo& info) {
     cv::Mat img = frame.image.clone();
 
-    // Raw boxes are thin gray. Tracked people are green with their ID.
+    // Raw boxes are thin gray. Players are green with their ID, others red with why.
     for (const auto& d : dets) cv::rectangle(img, d.box, {128, 128, 128}, 1);
     for (const auto& t : tracks) {
         if (t.id < 0 || t.missed > 0) continue;  // not confirmed yet, or not seen right now
-        const cv::Scalar color = t.isPlayer ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 0, 255);
+        cv::Scalar color(0, 255, 0);
+        std::string label = std::to_string(t.id);
+        if (t.role != Role::Player) {
+            color = cv::Scalar(0, 0, 255);
+            label += t.role == Role::Ref ? " ref" : " still";
+        }
         cv::rectangle(img, t.box, color, 2);
-        cv::putText(img, std::to_string(t.id), t.box.tl() + cv::Point2f(0.f, -6.f),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.8, color, 2);
+        cv::putText(img, label, t.box.tl() + cv::Point2f(0.f, -6.f), cv::FONT_HERSHEY_SIMPLEX, 0.8,
+                    color, 2);
+        // Arrow to where the person will be in half a second.
+        const cv::Point2f feet(t.box.x + t.box.width / 2, t.box.y + t.box.height);
+        const float ahead = 0.5f * t.speedX * t.box.height;
+        if (std::abs(ahead) > 20.f) {
+            cv::arrowedLine(img, feet, feet + cv::Point2f(ahead, 0.f), color, 2);
+        }
     }
 
     const int cx = img.cols / 2;

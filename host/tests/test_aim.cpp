@@ -31,13 +31,13 @@ static bool near(float a, float b, float tol = 0.5f) { return std::fabs(a - b) <
 
 int main() {
     fb::TimeUs t = 0;
-    {   // Plain average and angle. Right is positive. Bystanders and unseen people are out.
+    {   // Plain average and angle. Right is positive. Refs and unseen people are out.
         fb::Aimer aim;
-        fb::Track bystander = at(3, 100), hidden = at(4, 100), fresh = at(-1, 100);
-        bystander.isPlayer = false;
+        fb::Track ref = at(3, 100), hidden = at(4, 100), fresh = at(-1, 100);
+        ref.role = fb::Role::Ref;
         hidden.missed = 1;
         const fb::Target a =
-            aim.update({at(1, 700), at(2, 800), bystander, hidden, fresh}, kFrame, t += kStep);
+            aim.update({at(1, 700), at(2, 800), ref, hidden, fresh}, kFrame, t += kStep);
         CHECK(a.hasPlayers && near(a.xPx, 750) && near(a.offsetDeg, 0.25f * 78.f, 0.01f));
         CHECK(!aim.update({}, kFrame, t += kStep).hasPlayers);
     }
@@ -47,6 +47,36 @@ int main() {
             const float x = 200 + 15.f * i;
             CHECK(near(aim.update({at(1, x), at(2, x + 100)}, kFrame, t += kStep).xPx, x + 50));
         }
+    }
+    {   // Fast break: nine players stand on the left, one sprints right. The plain average
+        // stays with the nine. The aim must move most of the way and keep the runner in view.
+        std::vector<fb::Track> tracks;
+        for (int i = 0; i < 9; ++i) tracks.push_back(at(i + 1, 150.f + 10.f * i));
+        fb::Track runner = at(10, 700);
+        runner.speedX = 3.f;
+        tracks.push_back(runner);
+        fb::Aimer aim;
+        const fb::Target a = aim.update(tracks, kFrame, t += kStep);
+        CHECK(near(a.averageXPx, 241, 1));
+        CHECK(a.xPx > 550.f);
+        // Once the nine have stood for a while, the runner gets nearly all of it.
+        for (int i = 0; i < 9; ++i) tracks[i].role = fb::Role::Still;
+        fb::Aimer later;
+        CHECK(later.update(tracks, kFrame, t += kStep).xPx > 900.f);
+    }
+    {   // One runner and one bystander (INT-9): aim at the runner, a bit ahead.
+        fb::Track runner = at(1, 300), bystander = at(2, 900);
+        runner.speedX = -1.f;
+        bystander.role = fb::Role::Still;
+        fb::Aimer aim;
+        const float x = aim.update({runner, bystander}, kFrame, t += kStep).xPx;
+        CHECK(x > 200.f && x < 300.f);
+    }
+    {   // Free throw: everyone stands. The aim is the middle, not nothing.
+        fb::Track a = at(1, 400), b = at(2, 600);
+        a.role = b.role = fb::Role::Still;
+        fb::Aimer aim;
+        CHECK(near(aim.update({a, b}, kFrame, t += kStep).xPx, 500));
     }
     {   // Someone appears far away. The average jumps 200 px, the aim eases over.
         fb::Aimer aim;

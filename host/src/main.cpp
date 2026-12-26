@@ -118,6 +118,7 @@ int main(int argc, char** argv) {
     double fps = 0.0;
     double detectMs = 0.0;
     fb::StageTimer waitTime, detectTime, trackTime, aimTime, viewTime, totalTime;
+    fb::TimeUs lastCaptureUs = 0;
     uint64_t firstIndex = 0, lastIndex = 0, handled = 0;
 
     for (;;) {
@@ -144,11 +145,13 @@ int main(int argc, char** argv) {
             dets = fb::filterDetections(dets, cfg.filter, frame.image.size());
         }
         lap(detectTime);
-        fb::addJerseyColors(frame.image, dets);
+        fb::describeShirts(frame.image, dets);
         const cv::Matx33d motion = cameraMotion.update(frame.image, dets);
-        std::vector<fb::Track> tracks = tracker.update(dets, motion);
+        const float dt = handled > 1 ? (frame.captureUs - lastCaptureUs) / 1e6f : 0.05f;
+        lastCaptureUs = frame.captureUs;
+        std::vector<fb::Track> tracks = tracker.update(dets, motion, dt);
         lap(trackTime);
-        fb::markPlayers(tracks, cfg.filter, frame.image.size());
+        fb::assignRoles(tracks, cfg.filter);
         const fb::Target target =
             aimer.update(tracks, frame.image.size(), frame.captureUs, motion);
         targets.put(target);
